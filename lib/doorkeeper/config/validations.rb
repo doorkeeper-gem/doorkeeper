@@ -4,7 +4,7 @@ module Doorkeeper
   class Config
     # Doorkeeper configuration validator.
     #
-    module Validations
+    module Validations # rubocop:disable Metrics/ModuleLength
       # Validates configuration options to be set properly.
       #
       def validate!
@@ -22,6 +22,7 @@ module Doorkeeper
         validate_issuer_format
         validate_issuer_metadata_discoverability
         validate_require_resource_indicator
+        validate_force_dpop
       end
 
       private
@@ -320,6 +321,27 @@ module Doorkeeper
           "is not, so the `resource` parameter is ignored and requests naming no resource " \
           "are not refused. Configure resource_indicator_validator.",
         )
+      end
+
+      # Validate `force_dpop` should only be enabled if `access_token_model.dpop_supported?`.
+      # `force_dpop` is meant to guarantee only dpop tokens are issued, but that
+      # binding can only be stored once the `dpop_jkt` migration has been run.
+      # without the column, `BaseRequest#validate_dpop_proof` fails and every
+      # token request is rejected.
+      def validate_force_dpop
+        return unless force_dpop?
+        return if access_token_model.dpop_supported?
+
+        ::Rails.logger.warn(
+          "[DOORKEEPER] force_dpop is enabled but the #{access_token_model} model has no " \
+          "dpop_jkt column, so every token request will fail. Run the DPoP migration " \
+          "(rails generate doorkeeper:dpop) before enabling force_dpop, or disable force_dpop.",
+        )
+      rescue StandardError
+        # the schema may be unreadable during boot (before migrations run, or
+        # because there's no database connection). we cannot tell whether dpop
+        # is supported, so skip the advisory warning.
+        nil
       end
 
       # Redact any userinfo (e.g. a misconfigured user:pass@host) before the

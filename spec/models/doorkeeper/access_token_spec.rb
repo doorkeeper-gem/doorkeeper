@@ -17,6 +17,18 @@ RSpec.describe Doorkeeper::AccessToken do
     def self.generate; end
   end
 
+  describe "#dpop_binding_matches?" do
+    it "is false when the token is not bound to a key" do
+      expect(access_token.dpop_binding_matches?("jkt_abc")).to be(false)
+    end
+
+    it "is false when no key is given" do
+      access_token.dpop_jkt = "jkt_abc"
+
+      expect(access_token.dpop_binding_matches?(nil)).to be(false)
+    end
+  end
+
   describe "#generate_token" do
     it "generates a token using the default method" do
       FactoryBot.create :access_token

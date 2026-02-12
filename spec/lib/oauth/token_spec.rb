@@ -217,6 +217,14 @@ RSpec.describe Doorkeeper::OAuth::Token do
     end
   end
 
+  describe ".from_dpop_authorization" do
+    it "returns token when more than one space follows the scheme" do
+      request = double authorization: "DPoP   SomeToken"
+      token   = described_class.from_dpop_authorization(request)
+      expect(token).to eq("SomeToken")
+    end
+  end
+
   describe ".from_basic_authorization" do
     it "returns token from capitalized authorization basic" do
       request = double authorization: "Basic #{Base64.encode64 "SomeToken:"}"
