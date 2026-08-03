@@ -520,7 +520,7 @@ module Doorkeeper
       #
       # @return [Doorkeeper::AccessToken] existing record or a new one
       #
-      def find_or_create_for(application:, resource_owner:, scopes:, **token_attributes)
+      def find_or_create_for(application:, resource_owner:, scopes:, **token_attributes) # rubocop:disable Metrics/CyclomaticComplexity
         scopes = Doorkeeper::OAuth::Scopes.from_string(scopes) if scopes.is_a?(String)
 
         if Doorkeeper.config.reuse_access_token
@@ -549,6 +549,7 @@ module Doorkeeper
               refresh_token_usable?(token) &&
               refresh_token_scopes_match?(token, scopes) &&
               resource_indicators_match?(token, requested_resource) &&
+              dpop_bindings_match?(token, token_attributes[:dpop_jkt]) &&
               Doorkeeper::OAuth::Authorization::Token.within_public_client_expires_in?(
                 Doorkeeper.config, application, token,
               )
