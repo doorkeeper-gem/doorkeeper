@@ -11,6 +11,7 @@ User-visible changes worth mentioning.
 - [#2042] Fix: with client ID metadata documents, the request that loses the race to store a client seen for the first time is no longer refused with `invalid_client`. It looked for the row the other request stored through the query cache, which still held its own earlier lookup that found none.
 - [#2043] Fix `NoMethodError` in the password grant when the request is built with an application record instead of a `Doorkeeper::OAuth::Client`.
 - [#1794] Add a minimally spec-compliant implementation of OAuth 2.0 Demonstrating Proof of Possession (DPoP, RFC 9449). DPoP is a sender-constraining mechanism that binds access tokens to a client's cryptographic key pair so an intercepted token is useless without the corresponding private key. Covers both halves of doorkeeper: issuing DPoP-bound access tokens (authorization server) and enforcing the key binding when authenticating (resource server). Fully opt-in — nothing changes for existing installations unless you run `rails generate doorkeeper:dpop` and migrate. Closes [#1655].
+- [#1794] Remove the private, undocumented `#config_methods` from `Helpers::Controller`. Overriding it in an engine controller (a subclass of `Doorkeeper::ApplicationMetalController` or `Doorkeeper::ApplicationController`) no longer changes the access token methods used by `doorkeeper_token`.
 
 ## 6.0.0
 
