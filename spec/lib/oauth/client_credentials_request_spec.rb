@@ -92,6 +92,12 @@ RSpec.describe Doorkeeper::OAuth::ClientCredentialsRequest do
     end
   end
 
+  it "does not validate resource indicators without a client" do
+    config_is_set(:resource_indicator_validator, ->(*) { false })
+
+    expect(described_class.new(server, nil).send(:validate_resource_indicators)).to be(true)
+  end
+
   context "when a custom_access_token_attribute collides with the dpop thumbprint" do
     before do
       Doorkeeper.configure do

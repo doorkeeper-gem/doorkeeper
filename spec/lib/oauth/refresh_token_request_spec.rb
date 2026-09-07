@@ -705,6 +705,12 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
     end
   end
 
+  it "does not raise validating the dpop proof without a refresh token" do
+    request = described_class.new(server, nil, nil)
+
+    expect(request.send(:validate_dpop_proof)).to be(true)
+  end
+
   context "when a custom_access_token_attribute collides with the dpop thumbprint" do
     let(:client) { FactoryBot.create(:application, confidential: true) }
     let(:credentials) { Doorkeeper::ClientAuthentication::Credentials.new(client.uid, client.secret) }
