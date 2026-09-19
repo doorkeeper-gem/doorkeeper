@@ -7,6 +7,7 @@ User-visible changes worth mentioning.
 
 ## main
 
+- [#1947] Revoking a refresh token now also revokes the tokens issued earlier from the same authorization grant (RFC 7009 §2.1). The refresh chain is tracked in a new `refresh_token_family_id` column; existing installs opt in with `rails generate doorkeeper:refresh_token_family_id`.
 - [#PR ID] Description of the change.
 - [#2042] Fix: with client ID metadata documents, the request that loses the race to store a client seen for the first time is no longer refused with `invalid_client`. It looked for the row the other request stored through the query cache, which still held its own earlier lookup that found none.
 - [#2043] Fix `NoMethodError` in the password grant when the request is built with an application record instead of a `Doorkeeper::OAuth::Client`.
