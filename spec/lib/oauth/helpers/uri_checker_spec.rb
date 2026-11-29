@@ -4,6 +4,18 @@ require "spec_helper"
 
 describe Doorkeeper::OAuth::Helpers::URIChecker do
   describe ".valid?" do
+    it "is invalid for the oob redirect uris" do
+      expect(described_class).not_to be_valid("urn:ietf:wg:oauth:2.0:oob")
+      expect(described_class).not_to be_valid("urn:ietf:wg:oauth:2.0:oob:auto")
+    end
+
+    it "is valid for the oob redirect uris when allow_oob_redirect_uris is set" do
+      config_is_set(:allow_oob_redirect_uris, true)
+
+      expect(described_class).to be_valid("urn:ietf:wg:oauth:2.0:oob")
+      expect(described_class).to be_valid("urn:ietf:wg:oauth:2.0:oob:auto")
+    end
+
     it "is valid for valid uris" do
       uri = "http://app.co"
       expect(described_class).to be_valid(uri)
@@ -62,6 +74,34 @@ describe Doorkeeper::OAuth::Helpers::URIChecker do
     it "is valid for custom schemes with authority marker (common misconfiguration)" do
       uri = "com.example.app://test"
       expect(described_class).to be_valid(uri)
+    end
+
+    # A script-scheme URI in hierarchical form has a scheme, a host and no
+    # opaque part, so none of the other checks reject it.
+    it "is invalid for script schemes" do
+      expect(described_class).not_to be_valid("javascript://app.co/callback")
+      expect(described_class).not_to be_valid("vbscript://app.co/callback")
+      expect(described_class).not_to be_valid("data://app.co/callback")
+    end
+
+    it "is invalid for script schemes regardless of case" do
+      expect(described_class).not_to be_valid("JavaScript://app.co/callback")
+      expect(described_class).not_to be_valid("DATA://app.co/callback")
+    end
+  end
+
+  describe ".script_scheme?" do
+    it "is true for javascript, vbscript and data schemes" do
+      expect(described_class).to be_script_scheme(URI.parse("javascript://app.co/callback"))
+      expect(described_class).to be_script_scheme(URI.parse("vbscript://app.co/callback"))
+      expect(described_class).to be_script_scheme(URI.parse("data://app.co/callback"))
+      expect(described_class).to be_script_scheme(URI.parse("JavaScript://app.co/callback"))
+    end
+
+    it "is false for other schemes and for a missing scheme" do
+      expect(described_class).not_to be_script_scheme(URI.parse("https://app.co/callback"))
+      expect(described_class).not_to be_script_scheme(URI.parse("com.example.app:/callback"))
+      expect(described_class).not_to be_script_scheme(URI.parse("/callback"))
     end
   end
 
@@ -148,6 +188,12 @@ describe Doorkeeper::OAuth::Helpers::URIChecker do
 
         uri = "http://[::1]:5555/auth/callback"
         client_uri = "http://[::1]:48599/auth/callback"
+        expect(described_class).to be_matches(uri, client_uri)
+      end
+
+      it "ignores port for localhost" do
+        uri = "http://localhost:5555/auth/callback"
+        client_uri = "http://localhost/auth/callback"
         expect(described_class).to be_matches(uri, client_uri)
       end
 
@@ -287,6 +333,11 @@ describe Doorkeeper::OAuth::Helpers::URIChecker do
       expect(described_class).not_to be_valid_for_authorization(uri, client_uri)
     end
 
+    it "is false for a script-scheme uri even when the client registered it" do
+      uri = client_uri = "javascript://app.co/callback"
+      expect(described_class).not_to be_valid_for_authorization(uri, client_uri)
+    end
+
     it "is false if the client has no registered redirect uri" do
       uri = "http://app.co/aaa"
 
@@ -318,6 +369,10 @@ describe Doorkeeper::OAuth::Helpers::URIChecker do
   describe ".loopback_uri?" do
     it "is true if loopback IP" do
       expect(described_class).to be_loopback_uri(URI.parse("http://127.0.0.1"))
+    end
+
+    it "is true for localhost" do
+      expect(described_class).to be_loopback_uri(URI.parse("http://localhost:3000"))
     end
 
     it "is false if not loopback IP" do

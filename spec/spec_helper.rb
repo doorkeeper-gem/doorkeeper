@@ -1,10 +1,15 @@
 # frozen_string_literal: true
 
-require "coveralls"
+require "simplecov"
 
-Coveralls.wear!("rails") do
+SimpleCov.start("rails") do
+  enable_coverage :branch
   add_filter("/spec/")
   add_filter("/lib/generators/doorkeeper/templates/")
+  # Bundler evaluates the gemspec, and with it version.rb, before SimpleCov is
+  # started, so the file is loaded while nothing is counting and can never be
+  # reported as covered.
+  add_filter("/lib/doorkeeper/version.rb")
 end
 
 ENV["RAILS_ENV"] ||= "test"
@@ -22,8 +27,8 @@ require "database_cleaner"
 require "generator_spec/test_case"
 require "webmock/rspec"
 
-# Coveralls posts its results over HTTP from an at_exit hook in CI.
-WebMock.disable_net_connect!(allow: "coveralls.io")
+# WebMock is used to stub external HTTP requests in tests.
+WebMock.disable_net_connect!
 
 # Load JRuby SQLite3 if in that platform
 if defined? JRUBY_VERSION

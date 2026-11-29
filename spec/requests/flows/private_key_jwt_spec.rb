@@ -13,6 +13,9 @@ feature "private_key_jwt client authentication" do
 
   background do
     config_is_set(:client_authentication, %i[client_secret_basic client_secret_post none private_key_jwt])
+    # The accepted audiences are built from the server's own identity, so the
+    # dummy app has to declare one for an assertion to be acceptable at all.
+    config_is_set(:issuer, "http://www.example.com")
     default_scopes_exist :default
     config_is_set(:authenticate_resource_owner) { User.first || redirect_to("/sign_in") }
     create_resource_owner
@@ -75,6 +78,22 @@ feature "private_key_jwt client authentication" do
     expect(page.driver.response.status).to eq(200)
     expect(json_response).to include("access_token" => Doorkeeper::AccessToken.first.token)
     expect(Doorkeeper::AccessToken.first.application.uid).to eq(@client.uid)
+  end
+
+  # Only a client known from its metadata document is held to none once that
+  # was determined to be its method; a registered one is not.
+  scenario "a registered public client that published keys authenticates with a signed assertion" do
+    @client.update!(confidential: false)
+    code = authorize_and_return_code
+
+    post_token(
+      code,
+      client_assertion: client_assertion,
+      client_assertion_type: Doorkeeper::OAuth::ClientAuthentication::PrivateKeyJwt::CLIENT_ASSERTION_TYPE,
+    )
+
+    expect(page.driver.response.status).to eq(200)
+    expect(json_response).to include("access_token" => Doorkeeper::AccessToken.first.token)
   end
 
   # RFC 7523 §2.2 is what private_key_jwt implements, and client_credentials
@@ -199,6 +218,25 @@ feature "private_key_jwt client authentication" do
     expect(json_response["error"]).to eq("invalid_client")
   end
 
+  # Nothing about such an assertion needs a key or a signature, so the token
+  # endpoint has to answer it like any other failed authentication.
+  scenario "an assertion whose JOSE header is no JSON object is rejected, not raised on" do
+    claims = {
+      iss: @client.uid, sub: @client.uid, aud: token_endpoint_audience,
+      exp: Time.now.to_i + 60, jti: SecureRandom.hex(8),
+    }
+    segments = ["[]", claims.to_json, "signature"]
+
+    post_token(
+      "any-code",
+      client_assertion: segments.map { |segment| Base64.urlsafe_encode64(segment, padding: false) }.join("."),
+      client_assertion_type: Doorkeeper::OAuth::ClientAuthentication::PrivateKeyJwt::CLIENT_ASSERTION_TYPE,
+    )
+
+    expect(page.driver.response.status).to eq(401)
+    expect(json_response["error"]).to eq("invalid_client")
+  end
+
   scenario "a replayed assertion is rejected" do
     assertion = client_assertion
 
@@ -219,6 +257,24 @@ feature "private_key_jwt client authentication" do
 
     expect(page.driver.response.status).to eq(401)
     expect(json_response["error"]).to eq("invalid_client")
+  end
+
+  # The key set is the client's own to publish, so a key in it that cannot be
+  # parsed is answered like any other failed authentication, and it does not
+  # cost the client the keys beside it.
+  scenario "a published key that cannot be parsed is rejected, not raised on, and leaves the others usable" do
+    broken = jwk.export.merge(kid: "broken", n: 1)
+    @client.update!(jwks: { keys: [broken, jwk.export] }.to_json)
+    type = Doorkeeper::OAuth::ClientAuthentication::PrivateKeyJwt::CLIENT_ASSERTION_TYPE
+
+    post_token("any-code", client_assertion: client_assertion(header_kid: "broken"), client_assertion_type: type)
+
+    expect(page.driver.response.status).to eq(401)
+    expect(json_response["error"]).to eq("invalid_client")
+
+    post_token(authorize_and_return_code, client_assertion: client_assertion, client_assertion_type: type)
+
+    expect(page.driver.response.status).to eq(200)
   end
 
   scenario "private_key_jwt is advertised in the authorization server metadata" do
@@ -271,6 +327,46 @@ feature "private_key_jwt client authentication" do
 
     expect(page.driver.response.status).to eq(200)
     expect(token.reload).to be_revoked
+  end
+
+  # A server that names itself nowhere has no audience to check an assertion
+  # against, so it authenticates nobody with one rather than trusting the
+  # request to say who it is.
+  context "when the server identifies itself nowhere" do
+    background do
+      config_is_set(:issuer, nil)
+    end
+
+    scenario "an assertion is rejected even though it matches the request URL" do
+      code = authorize_and_return_code
+
+      post_token(
+        code,
+        client_assertion: client_assertion,
+        client_assertion_type: Doorkeeper::OAuth::ClientAuthentication::PrivateKeyJwt::CLIENT_ASSERTION_TYPE,
+      )
+
+      expect(page.driver.response.status).to eq(401)
+      expect(json_response["error"]).to eq("invalid_client")
+    end
+
+    # aud is the only claim tying an assertion to this server. While the
+    # audience was built from the request, a forwarded Host header was enough
+    # to choose the value the assertion would be checked against, so one
+    # minted for another authorization server authenticated here.
+    scenario "an assertion matching a forwarded Host header is rejected" do
+      code = authorize_and_return_code
+
+      page.driver.header("X-Forwarded-Host", "as.attacker.example")
+      post_token(
+        code,
+        client_assertion: client_assertion(claims: { "aud" => "http://as.attacker.example/oauth/token" }),
+        client_assertion_type: Doorkeeper::OAuth::ClientAuthentication::PrivateKeyJwt::CLIENT_ASSERTION_TYPE,
+      )
+
+      expect(page.driver.response.status).to eq(401)
+      expect(json_response["error"]).to eq("invalid_client")
+    end
   end
 
   scenario "an assertion for an unrelated audience is rejected" do

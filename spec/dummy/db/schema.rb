@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema.define(version: 20260801000000) do
+ActiveRecord::Schema.define(version: 20260930000000) do
 
   create_table "oauth_access_grants", force: :cascade do |t|
     t.integer "resource_owner_id", null: false
@@ -46,6 +46,8 @@ ActiveRecord::Schema.define(version: 20260801000000) do
     t.text "resource"
     t.string "previous_refresh_token", default: "", null: false
     t.string "tenant_name"
+    t.string "refresh_token_scopes"
+    t.datetime "refresh_token_revoked_at"
     t.index ["refresh_token"], name: "index_oauth_access_tokens_on_refresh_token", unique: true
     t.index ["resource_owner_id"], name: "index_oauth_access_tokens_on_resource_owner_id"
     t.index ["token"], name: "index_oauth_access_tokens_on_token", unique: true
@@ -64,6 +66,7 @@ ActiveRecord::Schema.define(version: 20260801000000) do
     t.boolean "confidential", default: true, null: false
     t.text "jwks"
     t.string "jwks_uri"
+    t.datetime "client_id_metadata_materialized_at"
     t.index ["owner_id", "owner_type"], name: "index_oauth_applications_on_owner_id_and_owner_type"
     t.index ["uid"], name: "index_oauth_applications_on_uid", unique: true
   end

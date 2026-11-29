@@ -155,7 +155,7 @@ module Doorkeeper
       # Choose to use the url path for native autorization codes
       # Enabling this flag sets the authorization code response route for
       # native redirect uris to oauth/authorize/<code>. The default is
-      # oauth/authorize/native?code=<code>.
+      # oauth/authorize/native?code=<code>. Needs allow_oob_redirect_uris.
       # Rationale: https://github.com/doorkeeper-gem/doorkeeper/issues/1143
       def use_url_path_for_native_authorization
         @config.instance_variable_set(:@use_url_path_for_native_authorization, true)
@@ -180,6 +180,25 @@ module Doorkeeper
       # an access_token using an authorization code (disabled by default)
       def force_pkce
         @config.instance_variable_set(:@force_pkce, true)
+      end
+
+      # Accept the https URL of a client's metadata document as its client_id, per
+      # draft-ietf-oauth-client-id-metadata-document. +scopes+ (Strings or
+      # Symbols, or a space-separated String) caps what such a client may
+      # request; a document naming no scope gets the whole cap. Without a cap,
+      # the document's scope applies, else the default scopes. Needs the column
+      # added by `rails generate doorkeeper:client_id_metadata_documents`.
+      def use_client_id_metadata_documents(scopes: nil)
+        scopes = scopes.is_a?(String) ? OAuth::Scopes.from_string(scopes) : scopes&.map(&:to_s)
+        @config.instance_variable_set(:@use_client_id_metadata_documents, true)
+        @config.instance_variable_set(:@client_id_metadata_document_scopes, scopes)
+      end
+
+      # Validate the authorization request's client_id and redirect_uri before
+      # authenticating the resource owner, so users are not sent through login
+      # for a request that can only fail (disabled by default)
+      def validate_client_before_resource_owner_authentication
+        @config.instance_variable_set(:@validate_client_before_resource_owner_authentication, true)
       end
 
       # Enables stateless JWT verification: presented Bearer tokens that decode as
@@ -321,9 +340,22 @@ module Doorkeeper
     option :skip_authorization,             default: ->(_routes) {}
     option :access_token_expires_in,        default: 7200
     option :custom_access_token_expires_in, default: ->(_context) { nil }
+    # Ceiling for the TTL of access tokens issued to public clients (OAuth 2.1 Section 2.4).
+    # Applies to every grant, including refresh_token. nil (the default) means no ceiling.
+    option :public_client_access_token_expires_in, default: nil
+    # Whether the refresh_token grant revokes the access token the presented
+    # refresh token was issued with (true, the default) or leaves it usable
+    # until it expires and revokes only the refresh token (false). Disabling
+    # it takes effect only once the `refresh_token_revoked_at` column exists
+    # (`rails generate doorkeeper:refresh_token_revoked_at`).
+    option :revoke_previous_access_token_on_refresh, default: true
     option :authorization_code_expires_in,  default: 600
     option :orm,                            default: :active_record
     option :native_redirect_uri,            default: "urn:ietf:wg:oauth:2.0:oob", deprecated: true
+    # Accept the non-standard out-of-band redirect URIs urn:ietf:wg:oauth:2.0:oob
+    # and urn:ietf:wg:oauth:2.0:oob:auto and draw the page that shows the code
+    # (oauth/authorize/native). Off by default, as OAuth 2.1 has no such flow.
+    option :allow_oob_redirect_uris,        default: false
     option :grant_flows,                    default: %w[authorization_code client_credentials]
     option :pkce_code_challenge_methods,    default: %w[plain S256]
     option :handle_auth_errors,             default: :render
@@ -348,6 +380,16 @@ module Doorkeeper
     # not-recommended option. You should be aware that you are not following the OAuth
     # spec, and understand the security implications of doing so.
     option :skip_client_authentication_for_password_grant,
+           default: false
+
+    # Issue client credentials tokens to public (non-confidential) clients as well.
+    #
+    # This is discouraged. RFC 6749 Section 4.4 limits the client credentials grant
+    # to confidential clients: a public client is known by its client_id alone, so
+    # anyone who knows that id is issued a token in the name of the application.
+    # Off by default, in which case such a request is answered with
+    # :unauthorized_client.
+    option :allow_client_credentials_grant_for_public_clients,
            default: false
 
     # Hook to allow arbitrary user-client authorization
@@ -375,17 +417,33 @@ module Doorkeeper
     # In case this option invocation result is `false`, Doorkeeper server returns
     # :unauthorized_client error and stops the request.
     #
+    # A public (non-confidential) application is refused the client credentials
+    # grant without the block being asked, unless
+    # +allow_client_credentials_grant_for_public_clients+ is set.
+    #
     # @param allow_grant_flow_for_client [Proc] Block or any object respond to #call
     # @return [Boolean] `true` if allow or `false` if forbid the request
     #
     option :allow_grant_flow_for_client,    default: ->(_grant_flow, _client) { true }
 
     # Allows to forbid specific Application redirect URI's by custom rules.
-    # Doesn't forbid any URI by default.
+    # Doesn't forbid any URI by default. Redirect URIs with a script scheme
+    # (`javascript`, `vbscript`, `data`) are always rejected, regardless of
+    # this option.
     #
     # @param forbid_redirect_uri [Proc] Block or any object respond to #call
     #
     option :forbid_redirect_uri,            default: ->(_uri) { false }
+
+    # Limits which clients may identify themselves by a metadata document
+    # (see use_client_id_metadata_documents). Called with the client_id before
+    # the document is fetched; a client it refuses is never fetched, and one
+    # already known is refused at the authorization and token endpoints, also
+    # on refresh. Accepts every client by default.
+    #
+    # @param allow_client_id_metadata_document [Proc] Block or any object respond to #call
+    #
+    option :allow_client_id_metadata_document, default: ->(_client_id) { true }
 
     # WWW-Authenticate Realm (default "Doorkeeper").
     #
@@ -577,6 +635,7 @@ module Doorkeeper
            end)
 
     attr_reader :reuse_access_token,
+                :client_id_metadata_document_scopes,
                 :enable_multiple_database_roles,
                 :token_secret_fallback_strategy,
                 :application_secret_fallback_strategy
@@ -656,6 +715,14 @@ module Doorkeeper
 
     def force_pkce?
       option_set? :force_pkce
+    end
+
+    def use_client_id_metadata_documents?
+      option_set? :use_client_id_metadata_documents
+    end
+
+    def validate_client_before_resource_owner_authentication?
+      option_set? :validate_client_before_resource_owner_authentication
     end
 
     def enforce_configured_scopes?
@@ -878,6 +945,10 @@ module Doorkeeper
     end
 
     def allow_grant_flow_for_client?(grant_flow, client)
+      # A client known from its metadata document gets authorization codes only (RFC 9700 §2.1.2, §2.4).
+      return false if OAuth::ClientIdMetadataDocument.materialized?(client) && grant_flow != OAuth::AUTHORIZATION_CODE
+      # The client credentials grant is for confidential clients only (RFC 6749 §4.4).
+      return false if grant_flow == OAuth::CLIENT_CREDENTIALS && !client_credentials_grant_open_to?(client)
       return true unless option_defined?(:allow_grant_flow_for_client)
 
       allow_grant_flow_for_client.call(grant_flow, client)
@@ -888,6 +959,12 @@ module Doorkeeper
     end
 
     private
+
+    # An application that does not say it is confidential is taken for a public one.
+    def client_credentials_grant_open_to?(client)
+      allow_client_credentials_grant_for_public_clients ||
+        (client.respond_to?(:confidential?) && client.confidential?)
+    end
 
     # Helper to read boolearized configuration option
     def option_set?(instance_key)

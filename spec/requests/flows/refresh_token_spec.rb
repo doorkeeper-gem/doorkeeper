@@ -258,6 +258,76 @@ RSpec.describe "Refresh Token Flow" do
     end
   end
 
+  # Regression specs for https://github.com/doorkeeper-gem/doorkeeper/issues/1771
+  #
+  # RFC 6749 §6: the refresh token keeps the scope originally granted by the
+  # resource owner. A client may narrow the access token it gets back from a
+  # refresh, and a later refresh may go back up to the granted scope, whether
+  # by omitting the scope parameter or by asking for the granted scope again.
+  describe "narrowing and restoring the scope across refreshes" do
+    before do
+      default_scopes_exist :public
+      optional_scopes_exist :write, :update
+      authorization_code_exists application: @client,
+                                resource_owner_id: resource_owner.id,
+                                resource_owner_type: resource_owner.class.name,
+                                scopes: "public write"
+    end
+
+    def refresh(token, scope: nil)
+      params = refresh_token_endpoint_params(client: @client, refresh_token: token.refresh_token)
+      params[:scope] = scope if scope
+      post refresh_token_endpoint_url, params: params
+      Doorkeeper::AccessToken.last
+    end
+
+    it "lets a narrowed chain return to the granted scope" do
+      post token_endpoint_url, params: token_endpoint_params(code: @authorization.token, client: @client)
+      granted = Doorkeeper::AccessToken.last
+      expect(granted.scopes.to_s).to eq("public write")
+      expect(granted.refresh_token_scopes.to_s).to eq("public write")
+
+      narrowed = refresh(granted, scope: "public")
+      expect(json_response).to include("scope" => "public", "refresh_token" => narrowed.refresh_token)
+      expect(narrowed.scopes.to_s).to eq("public")
+      expect(narrowed.refresh_token_scopes.to_s).to eq("public write")
+
+      restored = refresh(narrowed)
+      expect(json_response).to include("scope" => "public write", "refresh_token" => restored.refresh_token)
+      expect(restored.scopes.to_s).to eq("public write")
+
+      explicit = refresh(restored, scope: "public write")
+      expect(json_response).to include("scope" => "public write", "refresh_token" => explicit.refresh_token)
+    end
+
+    it "still refuses a scope the resource owner never granted" do
+      post token_endpoint_url, params: token_endpoint_params(code: @authorization.token, client: @client)
+      narrowed = refresh(Doorkeeper::AccessToken.last, scope: "public")
+
+      refresh(narrowed, scope: "public write update")
+
+      expect(response).to have_http_status(:bad_request)
+      expect(json_response).to include("error" => "invalid_scope")
+    end
+
+    context "without the refresh_token_scopes column" do
+      before do
+        allow(Doorkeeper::AccessToken).to receive(:refresh_token_scopes_supported?).and_return(false)
+      end
+
+      it "keeps narrowing the refresh token along with the access token" do
+        post token_endpoint_url, params: token_endpoint_params(code: @authorization.token, client: @client)
+        narrowed = refresh(Doorkeeper::AccessToken.last, scope: "public")
+
+        restored = refresh(narrowed)
+        expect(json_response).to include("scope" => "public", "refresh_token" => restored.refresh_token)
+
+        refresh(restored, scope: "public write")
+        expect(json_response).to include("error" => "invalid_scope")
+      end
+    end
+  end
+
   # Regression specs for https://github.com/doorkeeper-gem/doorkeeper/issues/1686
   #
   # In `application/x-www-form-urlencoded` payloads (and query strings) a "+"
@@ -265,6 +335,190 @@ RSpec.describe "Refresh Token Flow" do
   # space-delimited scope list "public write" before Doorkeeper sees it. A
   # literal "+" inside a scope value has to be sent percent-encoded as %2B and
   # names a different, single scope (RFC 6749 §3.3 allows "+" in scope tokens).
+  # https://github.com/doorkeeper-gem/doorkeeper/issues/1730
+  #
+  # The refresh token shares its record with the access token it was issued
+  # with, so revoking it used to take the access token down too. With the
+  # `refresh_token_revoked_at` column and
+  # `revoke_previous_access_token_on_refresh false` only the refresh token is
+  # revoked, and the previous access token lives until it expires.
+  describe "keeping the previous access token on refresh" do
+    before do
+      @token = FactoryBot.create(
+        :access_token,
+        application: @client,
+        resource_owner_id: resource_owner.id,
+        resource_owner_type: resource_owner.class.name,
+        use_refresh_token: true,
+      )
+    end
+
+    def refresh_with(refresh_token)
+      post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+        client: @client, refresh_token: refresh_token,
+      )
+    end
+
+    def access_protected_resource_with(access_token)
+      get "/full_protected_resources", headers: { "HTTP_AUTHORIZATION" => "Bearer #{access_token}" }
+    end
+
+    context "when revoke_previous_access_token_on_refresh is disabled" do
+      before do
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          use_refresh_token
+          revoke_previous_access_token_on_refresh false
+        end
+      end
+
+      context "when refresh_token revoked on use" do
+        it "revokes the previous refresh token and keeps the previous access token usable" do
+          refresh_with(@token.refresh_token)
+          new_token = Doorkeeper::AccessToken.last
+
+          access_protected_resource_with(new_token.token)
+          expect(response).to be_successful
+
+          @token.reload
+          expect(@token).to be_refresh_token_revoked
+          expect(@token).not_to be_revoked
+
+          access_protected_resource_with(@token.token)
+          expect(response).to be_successful
+
+          refresh_with(@token.refresh_token)
+          expect(response).to have_http_status(:bad_request)
+          expect(json_response).to include("error" => "invalid_grant")
+
+          refresh_with(new_token.refresh_token)
+          expect(response).to be_successful
+        end
+
+        # The grace period of #1787 is untouched: nothing is revoked until the
+        # rotated access token is first used.
+        it "accepts the same refresh token again while the rotated access token is unused" do
+          refresh_with(@token.refresh_token)
+          refresh_with(@token.refresh_token)
+
+          expect(response).to be_successful
+          expect(@token.reload).not_to be_refresh_token_revoked
+        end
+
+        it "lets the previous access token expire on its own" do
+          refresh_with(@token.refresh_token)
+          access_protected_resource_with(Doorkeeper::AccessToken.last.token)
+
+          @token.update_attribute :expires_in, -100
+
+          access_protected_resource_with(@token.token)
+          expect(response).to have_http_status(:unauthorized)
+        end
+      end
+
+      context "when refresh_token revoked on refresh_token request" do
+        before do
+          allow(Doorkeeper::AccessToken).to receive(:refresh_token_revoked_on_use?).and_return(false)
+        end
+
+        it "revokes the previous refresh token and keeps the previous access token usable" do
+          refresh_with(@token.refresh_token)
+          expect(response).to be_successful
+
+          @token.reload
+          expect(@token).to be_refresh_token_revoked
+          expect(@token).not_to be_revoked
+
+          access_protected_resource_with(@token.token)
+          expect(response).to be_successful
+
+          refresh_with(@token.refresh_token)
+          expect(response).to have_http_status(:bad_request)
+          expect(json_response).to include("error" => "invalid_grant")
+        end
+      end
+
+      context "without the refresh_token_revoked_at column" do
+        before do
+          allow(Doorkeeper::AccessToken).to receive(:refresh_token_revoked_at_supported?).and_return(false)
+        end
+
+        it "revokes the previous access token together with its refresh token" do
+          refresh_with(@token.refresh_token)
+          access_protected_resource_with(Doorkeeper::AccessToken.last.token)
+
+          expect(@token.reload).to be_revoked
+          expect(@token[:refresh_token_revoked_at]).to be_nil
+
+          access_protected_resource_with(@token.token)
+          expect(response).to have_http_status(:unauthorized)
+        end
+      end
+
+      context "with reuse_access_token" do
+        before do
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            use_refresh_token
+            reuse_access_token
+            revoke_previous_access_token_on_refresh false
+          end
+        end
+
+        # The previous record still carries a usable access token, so it is
+        # among the candidates for reuse, but its refresh token is dead.
+        it "does not hand out the previous record with its revoked refresh token" do
+          refresh_with(@token.refresh_token)
+          new_token = Doorkeeper::AccessToken.last
+          access_protected_resource_with(new_token.token)
+          new_token.revoke
+
+          expect(@token.reload).to be_accessible
+          expect(@token).to be_refresh_token_revoked
+
+          authorization_code_exists application: @client,
+                                    resource_owner_id: resource_owner.id,
+                                    resource_owner_type: resource_owner.class.name,
+                                    scopes: @token.scopes.to_s
+          post token_endpoint_url, params: token_endpoint_params(code: @authorization.token, client: @client)
+
+          expect(response).to be_successful
+          expect(json_response["access_token"]).not_to eq(@token.token)
+          expect(json_response["refresh_token"]).to be_present
+          expect(json_response["refresh_token"]).not_to eq(@token.refresh_token)
+
+          refresh_with(json_response["refresh_token"])
+          expect(response).to be_successful
+        end
+      end
+    end
+
+    context "when revoke_previous_access_token_on_refresh is left enabled (default)" do
+      it "revokes the previous access token once the rotated one is used" do
+        refresh_with(@token.refresh_token)
+        access_protected_resource_with(Doorkeeper::AccessToken.last.token)
+
+        expect(@token.reload).to be_revoked
+        expect(@token.refresh_token_revoked_at).to be_nil
+
+        access_protected_resource_with(@token.token)
+        expect(response).to have_http_status(:unauthorized)
+      end
+
+      it "revokes the previous access token immediately without the previous_refresh_token column" do
+        allow(Doorkeeper::AccessToken).to receive(:refresh_token_revoked_on_use?).and_return(false)
+
+        refresh_with(@token.refresh_token)
+
+        expect(@token.reload).to be_revoked
+        expect(@token.refresh_token_revoked_at).to be_nil
+
+        access_protected_resource_with(@token.token)
+        expect(response).to have_http_status(:unauthorized)
+      end
+    end
+  end
+
   describe "refreshing the token with '+' in the scope parameter" do
     before do
       @token = FactoryBot.create(
@@ -352,6 +606,68 @@ RSpec.describe "Refresh Token Flow" do
 
         expect(json_response).to include("refresh_token" => last_token.refresh_token)
         expect(@token.reload).to be_revoked
+      end
+    end
+
+    context "when custom_access_token_expires_in is configured" do
+      before do
+        @token.update_attribute :expires_in, 3600
+      end
+
+      # https://github.com/doorkeeper-gem/doorkeeper/issues/1364: the TTL a
+      # grant type was given must not be replaced by access_token_expires_in
+      # on refresh when the callable does not decide for refresh_token.
+      it "keeps the expiry of the refreshed token when the callable returns nil" do
+        config_is_set(:custom_access_token_expires_in) do |context|
+          1.hour if context.grant_type == Doorkeeper::OAuth::PASSWORD
+        end
+
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: @token.refresh_token,
+        )
+
+        expect(json_response).to include("expires_in" => 3600)
+        expect(Doorkeeper::AccessToken.last.expires_in).to eq(3600)
+      end
+
+      it "uses the expiry the callable returns for the refresh_token grant" do
+        config_is_set(:custom_access_token_expires_in) do |context|
+          10.minutes if context.grant_type == Doorkeeper::OAuth::REFRESH_TOKEN
+        end
+
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: @token.refresh_token,
+        )
+
+        expect(json_response).to include("expires_in" => 600)
+        expect(Doorkeeper::AccessToken.last.expires_in).to eq(600)
+      end
+    end
+
+    context "when public_client_access_token_expires_in is configured" do
+      before do
+        config_is_set(:public_client_access_token_expires_in, 10.minutes)
+        @token.update_attribute :expires_in, nil
+      end
+
+      it "caps the expiry of the token refreshed by a public client" do
+        @client.update_attribute :confidential, false
+
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client_id: @client.uid, refresh_token: @token.refresh_token,
+        )
+
+        expect(json_response).to include("expires_in" => 600)
+        expect(Doorkeeper::AccessToken.last.expires_in).to eq(600)
+      end
+
+      it "keeps the expiry of the token refreshed by a confidential client" do
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: @token.refresh_token,
+        )
+
+        expect(json_response).not_to have_key("expires_in")
+        expect(Doorkeeper::AccessToken.last.expires_in).to be_nil
       end
     end
 

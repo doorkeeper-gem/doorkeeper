@@ -6,8 +6,17 @@ module Doorkeeper
   module OAuth
     module Helpers
       module URIChecker
+        # Schemes a user agent evaluates in the document that navigates to
+        # them instead of fetching a resource from somewhere else. With
+        # `response_mode=form_post` that document is the authorization
+        # server's own page, so a redirect URI with one of these schemes would
+        # run the client's script on the server's origin. None of them can be
+        # a legitimate redirection endpoint (RFC 6749 Section 3.1.2), so they
+        # are refused regardless of the `forbid_redirect_uri` configuration.
+        SCRIPT_SCHEMES = %w[javascript vbscript data].freeze
+
         def self.valid?(url)
-          return true if oob_uri?(url)
+          return Doorkeeper.config.allow_oob_redirect_uris if oob_uri?(url)
 
           uri = as_uri(url)
           valid_scheme?(uri) && iff_host?(uri) && uri.fragment.nil? && uri.opaque.nil?
@@ -53,8 +62,11 @@ module Doorkeeper
             url.fragment == client_url.fragment
         end
 
+        # RFC 8252 §8.3 discourages `localhost` for clients but says it behaves
+        # like the loopback IP literals, and native clients such as Claude Code
+        # register it, so its port may vary too.
         def self.loopback_uri?(uri)
-          IPAddr.new(uri.host).loopback?
+          uri.host == "localhost" || IPAddr.new(uri.host).loopback?
         rescue IPAddr::Error, IPAddr::InvalidAddressError
           false
         end
@@ -74,8 +86,13 @@ module Doorkeeper
 
         def self.valid_scheme?(uri)
           return false if uri.scheme.blank?
+          return false if script_scheme?(uri)
 
           %w[localhost].exclude?(uri.scheme)
+        end
+
+        def self.script_scheme?(uri)
+          SCRIPT_SCHEMES.include?(uri.scheme.to_s.downcase)
         end
 
         def self.hypertext_scheme?(uri)

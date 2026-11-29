@@ -179,6 +179,52 @@ module Doorkeeper
         access_token.refresh_token.present? == !!token_attributes[:use_refresh_token]
       end
 
+      # Checks whether a candidate token's refresh token carries the scope
+      # the current request grants.
+      #
+      # A refresh token issued for a grant carries that grant's scope
+      # (RFC 6749 §6). A candidate whose refresh token was granted a wider
+      # scope than the access token it is paired with (a chain narrowed by an
+      # earlier refresh) would hand the new grant a refresh token able to mint
+      # more than the grant allows, so it is not reused. Rows without a stored
+      # granted scope (no column, or created before its migration) report the
+      # access token scope and match as before, and a candidate without a
+      # refresh token has nothing to mint with, so its stored value is not
+      # consulted.
+      #
+      # @param access_token [Doorkeeper::AccessToken]
+      #   the candidate token for reuse
+      # @param scopes [Doorkeeper::OAuth::Scopes]
+      #   scopes the request grants
+      #
+      # @return [Boolean] true if the candidate's refresh token scope equals
+      #   the requested scopes, false otherwise
+      #
+      def refresh_token_scopes_match?(access_token, scopes)
+        return true unless refresh_token_scopes_supported?
+        return true if access_token.refresh_token.blank?
+
+        access_token.refresh_token_scopes == scopes
+      end
+
+      # Checks whether a candidate token's refresh token can still be used.
+      #
+      # A row whose refresh token was revoked on its own (see
+      # +previous_access_token_kept_on_refresh?+) keeps a usable access token,
+      # so it is still among the authorized tokens, but reusing it would hand
+      # the client a refresh token the token endpoint refuses. A candidate
+      # without a refresh token has nothing to refuse.
+      #
+      # @param access_token [Doorkeeper::AccessToken]
+      #   the candidate token for reuse
+      #
+      # @return [Boolean] true if the candidate has no refresh token or one
+      #   that is not revoked, false otherwise
+      #
+      def refresh_token_usable?(access_token)
+        access_token.refresh_token.blank? || !access_token.refresh_token_revoked?
+      end
+
       # Checks whether the token scopes match the scopes from the parameters
       #
       # @param token_scopes [#to_s]
@@ -262,6 +308,45 @@ module Doorkeeper
         column_names.include?("resource")
       end
 
+      # RFC 6749 §6: a refresh token keeps the scope originally granted by the
+      # resource owner even when the access tokens issued with it are
+      # narrowed, so that a later refresh can restore the granted scope.
+      # Doorkeeper tracks that scope in the `refresh_token_scopes` column
+      # (added by the `doorkeeper:refresh_token_scopes` generator). Without
+      # the column a refresh is validated against the presented access
+      # token's scope, so a narrowed refresh permanently narrows the chain.
+      #
+      # @return [Boolean] true if the refresh_token_scopes column exists
+      #
+      def refresh_token_scopes_supported?
+        column_names.include?("refresh_token_scopes")
+      end
+
+      # A refresh token shares its row with the access token it was issued
+      # with, so revoking the row (+revoked_at+) revokes both. The
+      # `refresh_token_revoked_at` column (added by the
+      # `doorkeeper:refresh_token_revoked_at` generator) lets the refresh
+      # token be revoked on its own.
+      #
+      # @return [Boolean] true if the refresh_token_revoked_at column exists
+      #
+      def refresh_token_revoked_at_supported?
+        column_names.include?("refresh_token_revoked_at")
+      end
+
+      # Determines if the refresh grant leaves the previous access token
+      # usable until it expires and revokes only the refresh token it was
+      # issued with. Requires both the `refresh_token_revoked_at` column and
+      # the +revoke_previous_access_token_on_refresh+ option set to false,
+      # so that adding the column alone changes nothing.
+      #
+      # @return [Boolean] true if only the refresh token is revoked on refresh
+      #
+      def previous_access_token_kept_on_refresh?
+        !Doorkeeper.config.revoke_previous_access_token_on_refresh &&
+          refresh_token_revoked_at_supported?
+      end
+
       # Looking for not expired AccessToken record with a matching set of
       # scopes that belongs to specific Application and Resource Owner.
       # If it doesn't exists - then creates it.
@@ -275,7 +360,12 @@ module Doorkeeper
       # @param token_attributes [Hash]
       #   Additional attributes to use when creating a token
       # @option token_attributes [Integer] :expires_in
-      #   token lifetime in seconds
+      #   token lifetime in seconds. It is used as given for a new token: with
+      #   +public_client_access_token_expires_in+ configured, pass a TTL
+      #   already capped for the application (see
+      #   +Doorkeeper::OAuth::Authorization::Token.access_token_expires_in+ or
+      #   +.cap_for_public_client+), since an existing token that outlives the
+      #   cap is not reused for a public client
       # @option token_attributes [Boolean] :use_refresh_token
       #   whether to use the refresh token
       #
@@ -306,13 +396,22 @@ module Doorkeeper
           #
           # RFC 8707: resource indicators must also match so that a token
           # audience-restricted to one resource is never reused for another.
+          #
+          # A token that would outlive +public_client_access_token_expires_in+
+          # is not handed out again either, so the cap holds for a public
+          # client whatever tokens it was issued before.
           requested_resource = token_attributes[:resource]
 
           access_token = matching_token_for(
             application, resource_owner, scopes, custom_attributes: custom_attributes, include_expired: false,
           ) do |token|
             refresh_token_matches?(token, token_attributes) &&
-              resource_indicators_match?(token, requested_resource)
+              refresh_token_usable?(token) &&
+              refresh_token_scopes_match?(token, scopes) &&
+              resource_indicators_match?(token, requested_resource) &&
+              Doorkeeper::OAuth::Authorization::Token.within_public_client_expires_in?(
+                Doorkeeper.config, application, token,
+              )
           end
 
           return access_token if access_token&.reusable?
@@ -484,6 +583,94 @@ module Doorkeeper
       !!@use_refresh_token
     end
 
+    # Scope the refresh token was issued with: the scope originally granted
+    # by the resource owner (RFC 6749 §6), which the refresh grant validates
+    # a requested scope against and issues the next refresh token with.
+    #
+    # Falls back to the access token scope when the `refresh_token_scopes`
+    # column is absent or empty (rows that predate its migration), which is
+    # the behavior Doorkeeper had before the column existed.
+    #
+    # @return [Doorkeeper::OAuth::Scopes] refresh token scope
+    #
+    def refresh_token_scopes
+      stored = refresh_token_scopes_string
+      return scopes if stored.blank?
+
+      OAuth::Scopes.from_string(stored)
+    end
+
+    # @param value [String, Array, Doorkeeper::OAuth::Scopes, nil]
+    #   scope to store; normalized the same way `scopes=` is. A blank value
+    #   means "no explicit granted scope", so `generate_refresh_token` derives
+    #   it from the access token scope as if nothing had been assigned.
+    #   Ignored when the `refresh_token_scopes` column is absent, so a host
+    #   app that assigns it ahead of the migration keeps the fallback above
+    #   instead of failing on the missing attribute.
+    def refresh_token_scopes=(value)
+      return unless self.class.refresh_token_scopes_supported?
+
+      normalized =
+        if value.is_a?(Array)
+          OAuth::Scopes.from_array(value).to_s
+        else
+          OAuth::Scopes.from_string(value.to_s).to_s
+        end
+
+      @refresh_token_scopes_assigned = normalized.present?
+      super(normalized)
+    end
+
+    # Raw `refresh_token_scopes` column value, nil when the column is
+    # absent.
+    #
+    # @return [String, nil]
+    #
+    def refresh_token_scopes_string
+      return unless self.class.refresh_token_scopes_supported?
+
+      self[:refresh_token_scopes]
+    end
+
+    # Indicates whether the refresh token of this record has been revoked:
+    # either together with the access token (+revoked_at+) or on its own
+    # (+refresh_token_revoked_at+). A row revoked before the
+    # `refresh_token_revoked_at` column existed therefore needs no backfill.
+    #
+    # The column is consulted whenever it exists, whatever
+    # +revoke_previous_access_token_on_refresh+ says at the moment: turning
+    # the option back on must not bring refresh tokens revoked under it back
+    # to life.
+    #
+    # @return [Boolean] true if the refresh token is revoked
+    #
+    def refresh_token_revoked?
+      return true if revoked?
+      return false unless self.class.refresh_token_revoked_at_supported?
+
+      refresh_revoked_at = self[:refresh_token_revoked_at]
+      !!(refresh_revoked_at && refresh_revoked_at <= Time.now.utc)
+    end
+
+    # Revokes the refresh token after it was exchanged for a new one. The
+    # access token issued with it is revoked as well unless
+    # +previous_access_token_kept_on_refresh?+, in which case it stays usable
+    # until it expires.
+    #
+    # Revoking a token through the revocation endpoint or +#revoke+ still
+    # revokes the whole record (RFC 7009 §2.1).
+    #
+    # @param clock [Time] time object
+    #
+    def revoke_refresh_token(clock = Time)
+      return revoke(clock) unless self.class.previous_access_token_kept_on_refresh?
+      return if refresh_token_revoked?
+
+      self.class.with_primary_role do
+        update_attribute(:refresh_token_revoked_at, clock.now.utc)
+      end
+    end
+
     # JSON representation of the Access Token instance.
     #
     # @return [Hash] hash with token data
@@ -572,12 +759,14 @@ module Doorkeeper
     end
 
     # Revokes token with `:refresh_token` equal to `:previous_refresh_token`
-    # and clears `:previous_refresh_token` attribute.
+    # and clears `:previous_refresh_token` attribute. Only the refresh token
+    # of that record is revoked when
+    # `previous_access_token_kept_on_refresh?` (see `#revoke_refresh_token`).
     #
     def revoke_previous_refresh_token!
       return if !self.class.refresh_token_revoked_on_use? || previous_refresh_token.blank?
 
-      old_refresh_token&.revoke
+      old_refresh_token&.revoke_refresh_token
 
       if self.class.respond_to?(:with_primary_role)
         self.class.with_primary_role { update_attribute(:previous_refresh_token, "") }
@@ -603,6 +792,20 @@ module Doorkeeper
     # @return [String] refresh token value
     #
     def generate_refresh_token
+      # A refresh token issued outside the refresh grant (authorization code,
+      # password, or a host app creating the record itself) starts its chain
+      # with the granted scope: the access token's own scope. The refresh
+      # grant assigns the attribute explicitly to carry the presented refresh
+      # token's scope forward instead.
+      #
+      # This callback runs on every validation of a new record, so the
+      # derived value is written each time rather than only when blank:
+      # a scope narrowed between `valid?` and `save` must not leave the
+      # refresh token with the wider scope of the earlier validation. The
+      # column is written directly so the derivation does not count as an
+      # explicit assignment.
+      self[:refresh_token_scopes] = scopes.to_s if self.class.refresh_token_scopes_supported? && !@refresh_token_scopes_assigned
+
       @raw_refresh_token = UniqueToken.generate
       secret_strategy.store_secret(self, :refresh_token, @raw_refresh_token)
     end
@@ -641,6 +844,8 @@ module Doorkeeper
         if Doorkeeper.config.polymorphic_resource_owner?
           attributes[:resource_owner] = resource_owner
         end
+
+        attributes[:resource] = resource if self.class.resource_indicators_supported?
 
         Doorkeeper.config.custom_access_token_attributes.each do |attribute_name|
           attributes[attribute_name] = public_send(attribute_name)

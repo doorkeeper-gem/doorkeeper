@@ -41,6 +41,7 @@ RSpec.describe Doorkeeper::OAuth::PreAuthorization do
       scopes
       code_challenge
       code_challenge_method
+      pkce_storage
       resource_indicators
       resource_indicator_storage
     ])
@@ -293,6 +294,22 @@ RSpec.describe Doorkeeper::OAuth::PreAuthorization do
     expect(pre_auth).not_to be_authorizable
   end
 
+  # A record that predates the script-scheme check, or was written around
+  # the validator, must still be refused: with `response_mode=form_post` the
+  # redirect URI becomes the action of a form served from this origin.
+  context "when the registered redirect_uri has a script scheme" do
+    let(:script_uri) { "javascript://app.com/callback" }
+
+    before { application.update_column(:redirect_uri, script_uri) }
+
+    it "is not authorizable even when the request matches it exactly" do
+      attributes[:redirect_uri] = script_uri
+
+      expect(pre_auth).not_to be_authorizable
+      expect(pre_auth.error).to eq(Doorkeeper::Errors::InvalidRedirectUri)
+    end
+  end
+
   context "when the application has no registered redirect_uri" do
     before do
       allow(Doorkeeper.config).to receive(:allow_blank_redirect_uri?).and_return(true)
@@ -323,6 +340,49 @@ RSpec.describe Doorkeeper::OAuth::PreAuthorization do
     before { allow(Doorkeeper.configuration).to receive(:authorize_resource_owner_for_client).and_return(->(*_) { false }) }
 
     it "is not authorizable" do
+      expect(pre_auth).not_to be_authorizable
+    end
+  end
+
+  describe "#client_valid?" do
+    it "is valid for a registered client with a matching redirect_uri" do
+      expect(pre_auth.client_valid?).to be(true)
+      expect(pre_auth.error).to be_nil
+    end
+
+    it "is invalid with invalid_request when the client_id is missing" do
+      attributes[:client_id] = nil
+
+      expect(pre_auth.client_valid?).to be(false)
+      expect(pre_auth.error).to eq(Doorkeeper::Errors::InvalidRequest)
+      expect(pre_auth.missing_param).to eq(:client_id)
+    end
+
+    it "is invalid with invalid_client when the client is not registered" do
+      attributes[:client_id] = "unknown-client"
+
+      expect(pre_auth.client_valid?).to be(false)
+      expect(pre_auth.error).to eq(Doorkeeper::Errors::InvalidClient)
+    end
+
+    it "is invalid with invalid_redirect_uri when the redirect_uri does not match" do
+      attributes[:redirect_uri] = "https://other.example/callback"
+
+      expect(pre_auth.client_valid?).to be(false)
+      expect(pre_auth.error).to eq(Doorkeeper::Errors::InvalidRedirectUri)
+    end
+
+    it "does not run validations that depend on the resource owner" do
+      allow(Doorkeeper.configuration).to receive(:authorize_resource_owner_for_client).and_return(->(*_) { false })
+
+      expect(pre_auth.client_valid?).to be(true)
+    end
+
+    it "does not validate the remaining request parameters" do
+      attributes[:response_type] = "bogus"
+      attributes[:scope] = "unknown"
+
+      expect(pre_auth.client_valid?).to be(true)
       expect(pre_auth).not_to be_authorizable
     end
   end
@@ -518,6 +578,54 @@ RSpec.describe Doorkeeper::OAuth::PreAuthorization do
         attributes[:code_challenge_method] = "unknown"
 
         expect(pre_auth).to be_authorizable
+      end
+
+      # force_pkce without the columns the doorkeeper:pkce generator adds: the
+      # challenge cannot be stored, so the code would be exchangeable with any
+      # code_verifier.
+      context "when force_pkce is enabled" do
+        before do
+          allow(Doorkeeper.config).to receive(:force_pkce?).and_return(true)
+          allow(Rails.logger).to receive(:error)
+          attributes[:code_challenge] = "a45a9fea-0676-477e-95b1-a40f72ac3cfb"
+          attributes[:code_challenge_method] = "plain"
+        end
+
+        it "answers server_error instead of issuing a code that cannot be bound" do
+          expect(pre_auth).not_to be_authorizable
+          expect(pre_auth.error).to eq(Doorkeeper::Errors::ServerError)
+        end
+
+        it "logs the generator to run" do
+          expect(Rails.logger).to receive(:error).with(/rails generate doorkeeper:pkce/)
+
+          pre_auth.authorizable?
+        end
+
+        it "still answers invalid_request when the code_challenge is missing" do
+          attributes.delete(:code_challenge)
+
+          expect(pre_auth).not_to be_authorizable
+          expect(pre_auth.error).to eq(Doorkeeper::Errors::InvalidRequest)
+        end
+
+        # Without the columns no code_challenge_method is supported, so there
+        # is nothing to tell an unknown method apart from a known one.
+        it "answers server_error for an unknown code_challenge_method too" do
+          attributes[:code_challenge_method] = "unknown"
+
+          expect(pre_auth).not_to be_authorizable
+          expect(pre_auth.error).to eq(Doorkeeper::Errors::ServerError)
+        end
+
+        it "authorizes a response type that issues no code" do
+          allow(server).to receive(:grant_flows).and_return(%w[implicit])
+          attributes[:response_type] = "token"
+          attributes.delete(:code_challenge)
+          attributes.delete(:code_challenge_method)
+
+          expect(pre_auth).to be_authorizable
+        end
       end
     end
 

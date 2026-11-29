@@ -119,9 +119,13 @@ Doorkeeper.configure do
   # non-expiring access token (which is not recommended) then you need to return
   # Float::INFINITY from this block.
   #
+  # The block is also called for the refresh_token grant (`context.grant_type` is
+  # Doorkeeper::OAuth::REFRESH_TOKEN). Returning `nil` there keeps the TTL of the token
+  # being refreshed rather than falling back to +access_token_expires_in+.
+  #
   # `context` has the following properties available:
   #
-  #   * `client` - the OAuth client application (see Doorkeeper::OAuth::Client)
+  #   * `client` - the client application record (Doorkeeper::Application, or nil when client authentication was skipped)
   #   * `grant_type` - the grant type of the request (see Doorkeeper::OAuth)
   #   * `scopes` - the requested scopes (see Doorkeeper::OAuth::Scopes)
   #   * `resource_owner` - authorized resource owner instance (if present)
@@ -129,6 +133,20 @@ Doorkeeper.configure do
   # custom_access_token_expires_in do |context|
   #   context.client.additional_settings.implicit_oauth_expiration
   # end
+
+  # Cap the lifetime of access tokens issued to public (non-confidential) clients,
+  # for every grant including refresh_token, whatever +access_token_expires_in+ or
+  # +custom_access_token_expires_in+ would have given them (a never-expiring token
+  # is capped too). OAuth 2.1 (Section 2.4) requires an authorization server to limit
+  # the exposure of tokens issued to unauthenticated clients. A request without a
+  # client (e.g. with +skip_client_authentication_for_password_grant+) is treated as a
+  # public client. Confidential clients are not affected. Disabled (nil) by default.
+  #
+  # With +reuse_access_token+ enabled, an existing token that would outlive the cap
+  # (issued before the cap was configured, or while the client was confidential) is
+  # not reused for a public client; a new, capped token is issued instead.
+  #
+  # public_client_access_token_expires_in 1.hour
 
   # Use a custom class for generating the access token.
   # See https://doorkeeper.gitbook.io/guides/configuration/other-configurations#custom-access-token-generator
@@ -204,6 +222,14 @@ Doorkeeper.configure do
   #
   # revoke_previous_client_credentials_token
 
+  # Issue client credentials tokens to public (non-confidential) applications as
+  # well. Not recommended: RFC 6749 Section 4.4 limits the grant to confidential
+  # clients, as a public client is known by its client_id alone and anyone who
+  # knows that id would get a token in the name of the application. By default
+  # such a request is refused with unauthorized_client.
+  #
+  # allow_client_credentials_grant_for_public_clients true
+
   # Only allow one valid access token obtained via authorization code
   # per client. If a new access token is obtained before the old one
   # expired, the old one gets revoked (disabled by default)
@@ -213,7 +239,55 @@ Doorkeeper.configure do
   # Require all clients (including confidential ones) to use PKCE when using an
   # authorization code to obtain an access_token (disabled by default)
   #
+  # Needs the PKCE columns on the access grants table: run
+  # `rails generate doorkeeper:pkce` and migrate first. Without them the
+  # authorization code flow is refused with a `server_error`.
+  #
   # force_pkce
+
+  # Accept the non-standard out-of-band redirect URIs urn:ietf:wg:oauth:2.0:oob
+  # and urn:ietf:wg:oauth:2.0:oob:auto, which are not part of OAuth 2.1, and draw
+  # the page that shows the code (oauth/authorize/native). By default they are
+  # refused when an application is registered and at the authorization endpoint;
+  # applications already stored with such a URI get invalid_redirect_uri.
+  #
+  # allow_oob_redirect_uris true
+
+  # Accept the https URL of a client's metadata document as its client_id
+  # (draft-ietf-oauth-client-id-metadata-document). +scopes+ caps what it may request.
+  # Public or authenticating with private_key_jwt, these clients are unregistered: they get
+  # authorization codes only, always with S256 PKCE, and skip_authorization does not apply
+  # to them. Needs the column of
+  # `rails generate doorkeeper:client_id_metadata_documents` and the PKCE columns of
+  # `rails generate doorkeeper:pkce` (ActiveRecord only). With
+  # validate_client_before_resource_owner_authentication, documents are fetched and rows
+  # written before anyone signs in. A failed fetch refuses the client, also a known one
+  # (draft-03, Metadata Discovery Errors): new authorizations fail until its host answers
+  # again, while issued tokens and refresh keep working. Turning the option off refuses those
+  # clients, but access tokens already issued stay valid until they expire.
+  #
+  # use_client_id_metadata_documents scopes: %w[read]
+
+  # Without this, any https URL can become a client. To accept known clients only, compare
+  # the host (a prefix check like start_with?("https://claude.ai") also matches claude.ai.evil.com).
+  # A client taken off the list is refused at the authorization and token endpoints, also on
+  # refresh; access tokens already issued stay valid until they expire.
+  #
+  # allow_client_id_metadata_document do |client_id|
+  #   %w[claude.ai chatgpt.com].include?(URI(client_id).host)
+  # end
+
+  # Validate the authorization request's client_id and redirect_uri before
+  # authenticating the resource owner, so users are not sent through login for
+  # a request that can only fail (RFC 6749 Section 4.1.2.1 asks for the
+  # resource owner to be informed of an invalid client_id, Section 3.1.2.4 of
+  # an invalid redirect URI). Disabled by default: enabling it changes when
+  # your `resource_owner_authenticator` block runs, and lets an unauthenticated
+  # party learn whether a client_id is registered (client identifiers are not
+  # confidential per RFC 6749 Section 2.2). To refuse clients on your own terms
+  # as well, override Doorkeeper::AuthorizationsController#validate_client.
+  #
+  # validate_client_before_resource_owner_authentication
 
   # Hash access and refresh tokens before persisting them.
   # This will disable the possibility to use +reuse_access_token+
@@ -221,6 +295,8 @@ Doorkeeper.configure do
   #
   # Note: If you are already a user of doorkeeper and have existing tokens
   # in your installation, they will be invalid without adding 'fallback: :plain'.
+  # Read the note on the fallback option below before you do: it is a setting
+  # for the migration period, not a permanent one.
   #
   # hash_token_secrets
   # By default, token secrets will be hashed using the
@@ -247,27 +323,53 @@ Doorkeeper.configure do
   # hash_application_secrets using: '::Doorkeeper::SecretStoring::BCrypt'
 
   # When the above option is enabled, and a hashed token or secret is not found,
-  # you can allow to fall back to another strategy. For users upgrading
-  # doorkeeper and wishing to enable hashing, you will probably want to enable
-  # the fallback to plain tokens.
-  #
-  # This will ensure that old access tokens and secrets
-  # will remain valid even if the hashing above is enabled.
-  #
-  # This can be done by adding 'fallback: plain', e.g. :
+  # you can allow to fall back to another strategy, so that values written
+  # before hashing was enabled remain valid. For users upgrading doorkeeper and
+  # wishing to enable hashing, that is the fallback to plain tokens, added with
+  # 'fallback: :plain', e.g. :
   #
   # hash_application_secrets using: '::Doorkeeper::SecretStoring::BCrypt', fallback: :plain
+  #
+  # [IMPORTANT] The fallback is meant for the migration period only, and should
+  # be removed once every row has been migrated to the hashed format. A value
+  # found through the fallback is rewritten in the new format as it is used, so
+  # rows migrate themselves as their tokens and secrets are presented; rows that
+  # are never presented again keep their old format until you migrate or clean
+  # them up yourself. Doorkeeper warns at boot for as long as a fallback is
+  # configured.
+  #
+  # While 'fallback: :plain' is configured, a stored value is itself a valid
+  # credential: the fallback looks the column up by the value exactly as it was
+  # given, so whatever the column holds authenticates. What the hashing above is
+  # meant to protect you from - a database dump, a read-only SQL injection, a
+  # query written to a log - still yields usable tokens and secrets. Protect the
+  # contents of those columns as carefully as plaintext credentials for as long
+  # as it is configured, and remove it as soon as the migration is done. A
+  # fallback to another hashing strategy still transforms what it stores, so
+  # only the reminder above applies to it.
 
   # Issue access tokens with refresh token (disabled by default), you may also
   # pass a block which accepts `context` to customize when to give a refresh
   # token or not. Similar to +custom_access_token_expires_in+, `context` has
   # the following properties:
   #
-  # `client` - the OAuth client application (see Doorkeeper::OAuth::Client)
+  # `client` - the client application record (Doorkeeper::Application, or nil when client authentication was skipped)
   # `grant_type` - the grant type of the request (see Doorkeeper::OAuth)
   # `scopes` - the requested scopes (see Doorkeeper::OAuth::Scopes)
   #
   # use_refresh_token
+
+  # Keep the previous access token usable until it expires when its refresh token
+  # is exchanged for a new one (the refresh_token grant revokes both by default).
+  # Only the exchanged refresh token is revoked, so clients that refresh ahead of
+  # expiry, or from several processes at once, do not have requests that are still
+  # in flight with the previous access token rejected.
+  #
+  # NOTE: you must also run the rails g doorkeeper:refresh_token_revoked_at generator
+  # to provide the necessary support. Without the `refresh_token_revoked_at` column
+  # this option has no effect.
+  #
+  # revoke_previous_access_token_on_refresh false
 
   # Provide support for an owner to be assigned to each registered application (disabled by default)
   # Optional parameter confirmation: true (default: false) if you want to enforce ownership of
@@ -319,7 +421,8 @@ Doorkeeper.configure do
   # attributes you define on your Application model (Doorkeeper does not add
   # these columns itself). Assertions must carry iss = sub =
   # client_id, an aud of your `issuer` (or the token endpoint URL), a bounded
-  # exp (at most 1 hour ahead), a kid header, and a single-use jti.
+  # exp (at most 1 hour ahead), a kid header, and a single-use jti of at most
+  # 255 characters.
   #
   # jti replay is tracked in process-local memory by default (bounded at
   # 10 000 entries, each held at most 1 hour), so an assertion replayed to a
@@ -334,9 +437,11 @@ Doorkeeper.configure do
   # private_key_jwt_jwks_cache Doorkeeper::DocumentCache.new(ttl: 300)
   #
   # The accepted audiences are built from your `issuer` or from Rails'
-  # `default_url_options`; set at least one of them, otherwise Doorkeeper has
-  # nothing but the request's Host header to identify itself with and the
-  # audience check cannot tell your server apart from another one.
+  # `default_url_options`, never from the request's Host header - the audience
+  # is what tells your server apart from another one, so it cannot come from a
+  # value the caller controls. Set at least one of them: with neither
+  # configured no audience is acceptable and every assertion is refused
+  # (Doorkeeper says so in the log at boot).
   #
   # A client's `jwks_uri` is fetched with a hardened HTTP client (HTTPS
   # only, no redirects, hosts resolving to RFC 6890 special-use addresses
@@ -351,6 +456,23 @@ Doorkeeper.configure do
   # falls back to the `:access_token` or `:bearer_token` params from the `params` object.
   # Check out https://github.com/doorkeeper-gem/doorkeeper/wiki/Changing-how-clients-are-authenticated
   # for more information on customization
+  #
+  # RFC 6750 §2 defines three transmission methods and forbids a client from
+  # using more than one of them per request, so a request presenting a token
+  # through two of the built-in methods is refused with `invalid_request`
+  # (400). What §2 forbids is the second method, not a disagreement between
+  # the two, so repeating the same token across methods is refused as well.
+  # The form-encoded body (§2.2) and the URI query (§2.3) count as two methods
+  # even though Rails and Rack merge them into a single `params` hash, so
+  # `access_token` carried by both is refused too.
+  #
+  # A custom callable extractor sits outside that check and keeps the
+  # historical first-wins selection — the same boundary client authentication
+  # draws around the legacy `client_credentials` callable extractors. If you
+  # configure one, a request presenting one token through it and a different
+  # token through a built-in method is served under whichever comes first in
+  # this list, and the other is discarded, so make sure the layers in front of
+  # Doorkeeper agree with this list about which one authorizes the request.
   #
   # access_token_methods :from_bearer_authorization, :from_access_token_param, :from_bearer_param
 
@@ -369,10 +491,13 @@ Doorkeeper.configure do
   # Specify what redirect URI's you want to block during Application creation.
   # Any redirect URI is allowed by default.
   #
-  # You can use this option in order to forbid URI's with 'javascript' scheme
+  # Redirect URIs with a script scheme (`javascript`, `vbscript`, `data`) are
+  # always rejected, regardless of this option.
+  #
+  # You can use this option in order to forbid URI's of a particular host
   # for example.
   #
-  # forbid_redirect_uri { |uri| uri.scheme.to_s.downcase == 'javascript' }
+  # forbid_redirect_uri { |uri| uri.host == 'example.com' }
 
   # Allows to set blank redirect URIs for Applications in case Doorkeeper configured
   # to use URI-less OAuth grant flows like Client Credentials or Resource Owner
@@ -403,6 +528,17 @@ Doorkeeper.configure do
   #
   #   Doorkeeper::Errors::TokenForbidden, Doorkeeper::Errors::TokenExpired,
   #   Doorkeeper::Errors::TokenRevoked, Doorkeeper::Errors::TokenUnknown
+  #
+  # One more can reach your rescue: a request that transmits an access token by
+  # more than one method (RFC 6750 §2 forbids it) is refused as invalid_request
+  # rather than invalid_token, and raises
+  #
+  #   Doorkeeper::Errors::InvalidRequest
+  #
+  # That one is a sibling of Doorkeeper::Errors::InvalidToken, not a subclass,
+  # so an existing `rescue Doorkeeper::Errors::InvalidToken` does not cover it.
+  # Rescue it explicitly, or rescue their common parent
+  # Doorkeeper::Errors::BaseResponseError, to handle both.
   #
   # handle_auth_errors :raise
   #
@@ -471,6 +607,10 @@ Doorkeeper.configure do
   #
   # In case this option invocation result is `false`, Doorkeeper server returns
   # :unauthorized_client error and stops the request.
+  #
+  # A public (non-confidential) application is refused the client credentials
+  # grant without the block being asked, unless
+  # allow_client_credentials_grant_for_public_clients is set.
   #
   # @param allow_grant_flow_for_client [Proc] Block or any object respond to #call
   # @return [Boolean] `true` if allow or `false` if forbid the request

@@ -5,6 +5,16 @@ module Doorkeeper
     class PreAuthorization
       include Validations
 
+      # The validations that identify the client and its redirect URI. None of
+      # them depend on the resource owner, so the authorization endpoint can
+      # run them before authenticating anyone and spare the user a login that
+      # can only end on an error page. RFC 6749 Section 4.1.2.1 (Section 4.2.2.1
+      # for the implicit flow) asks for the resource owner to be informed when
+      # the client_id is missing or invalid, and Section 3.1.2.4 asks the same
+      # for the redirect URI; running these first is what lets the endpoint
+      # inform them without a detour through the login form.
+      CLIENT_VALIDATIONS = %i[client_id client redirect_uri].freeze
+
       validate :client_id, error: Errors::InvalidRequest
       validate :client, error: Errors::InvalidClient
       validate :redirect_uri, error: Errors::InvalidRedirectUri
@@ -16,6 +26,11 @@ module Doorkeeper
       validate :scopes, error: Errors::InvalidScope
       validate :code_challenge, error: Errors::InvalidRequest
       validate :code_challenge_method, error: Errors::InvalidCodeChallengeMethod
+      # Runs after :code_challenge so a missing challenge is still answered as
+      # the client's error. The method is not: without the columns no method is
+      # supported (#validate_code_challenge_method skips the check), so an
+      # unknown one is answered with server_error like a known one.
+      validate :pkce_storage, error: Errors::ServerError
       validate :resource_indicators, error: Errors::InvalidTarget
       # Runs after :resource_indicators so a malformed target is still answered
       # as the client's error rather than the server's.
@@ -43,6 +58,24 @@ module Doorkeeper
 
       def authorizable?
         valid?
+      end
+
+      # Runs only CLIENT_VALIDATIONS, in declared order, so a request
+      # from an unknown client or with an invalid redirect URI can be refused
+      # without a resource owner. Error precedence matches a full #validate
+      # run because these are the first validations declared.
+      def client_valid?
+        @error = nil
+        @missing_param = nil
+
+        self.class.validations.each do |validation|
+          next unless CLIENT_VALIDATIONS.include?(validation[:attribute])
+
+          @error = validation[:options][:error] unless send("validate_#{validation[:attribute]}")
+          break if @error
+        end
+
+        @error.nil?
       end
 
       def scopes
@@ -99,7 +132,11 @@ module Doorkeeper
       end
 
       def validate_client
-        @client = OAuth::Client.find(client_id)
+        @client = if ClientIdMetadataDocument.url?(client_id)
+                    ClientIdMetadataDocument.application(client_id)&.then { |application| OAuth::Client.new(application) }
+                  else
+                    OAuth::Client.find(client_id)
+                  end
         @client.present?
       end
 
@@ -173,7 +210,10 @@ module Doorkeeper
       end
 
       def validate_code_challenge
-        return true unless Doorkeeper.config.force_pkce?
+        # A client known from its metadata document is unregistered, so it always uses PKCE, with S256
+        # (RFC 9700 §2.1.1), also when it authenticates with private_key_jwt.
+        document_client = ClientIdMetadataDocument.materialized?(client.application)
+        return true unless Doorkeeper.config.force_pkce? || document_client
         # PKCE (RFC 7636) protects the exchange of an authorization code, so
         # a code_challenge is only required from response types that issue one
         # ("code" and code-carrying hybrid types like "code id_token"). For
@@ -182,9 +222,9 @@ module Doorkeeper
         # verifier could ever be checked, so requiring a challenge would
         # reject those requests over a parameter that cannot be validated.
         return true unless code_issuing_response_type?
-        return true if code_challenge.present?
+        return true if code_challenge.present? && (!document_client || code_challenge_method == "S256")
 
-        @invalid_request_reason = :invalid_code_challenge
+        @invalid_request_reason = code_challenge.blank? ? :invalid_code_challenge : :unknown
         false
       end
 
@@ -193,6 +233,33 @@ module Doorkeeper
 
         code_challenge.blank? ||
           (code_challenge_method.present? && Doorkeeper.config.pkce_code_challenge_methods_supported.include?(code_challenge_method))
+      end
+
+      # force_pkce promises that every authorization code is bound to a
+      # code_challenge, but the columns that hold the challenge come from the
+      # separate doorkeeper:pkce generator. Without them Authorization::Code
+      # drops the challenge and the token endpoint has nothing to check the
+      # code_verifier against, so the code would be exchangeable with any
+      # verifier while the server appears to enforce PKCE. Like a missing
+      # `resource` column below, that is a server misconfiguration: refuse to
+      # issue the code and answer server_error (RFC 6749 Section 4.1.2.1).
+      #
+      # Only response types that issue a code are refused, as in
+      # #validate_code_challenge. Without force_pkce nothing changes: PKCE is
+      # then opportunistic and a challenge is ignored when it cannot be stored.
+      # A client known from its metadata document always has to use PKCE, so it
+      # is refused like under force_pkce.
+      def validate_pkce_storage
+        return true unless Doorkeeper.config.force_pkce? || ClientIdMetadataDocument.materialized?(client.application)
+        return true unless code_issuing_response_type?
+        return true if Doorkeeper.config.access_grant_model.pkce_supported?
+
+        ::Rails.logger.error(
+          "[DOORKEEPER] PKCE is required but the PKCE columns are missing from the " \
+          "oauth_access_grants table, so authorization codes cannot be issued. " \
+          "Run `rails generate doorkeeper:pkce` and apply the migration.",
+        )
+        false
       end
 
       def validate_resource_indicators

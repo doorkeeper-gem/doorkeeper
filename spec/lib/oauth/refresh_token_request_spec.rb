@@ -6,7 +6,7 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
   subject(:request) { described_class.new(server, refresh_token, credentials) }
 
   let(:server) do
-    double :server, access_token_expires_in: 2.minutes
+    double :server, access_token_expires_in: 2.minutes, public_client_access_token_expires_in: nil
   end
 
   let(:refresh_token) do
@@ -58,6 +58,99 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
       expect(new_token.id).not_to eq(refresh_token.id)
       expect(new_token.resource_owner).to eq(resource_owner)
     end
+
+    it "passes the full resource owner on to custom_access_token_expires_in" do
+      contexts = []
+      allow(server).to receive(:option_defined?).with(:custom_access_token_expires_in).and_return(true)
+      allow(server).to receive(:custom_access_token_expires_in).and_return(->(context) { contexts << context && nil })
+
+      described_class.new(server, refresh_token, credentials).authorize
+
+      expect(contexts.map(&:resource_owner)).to eq([resource_owner])
+    end
+  end
+
+  # https://github.com/doorkeeper-gem/doorkeeper/issues/1730
+  describe "revoking the presented refresh token" do
+    def keep_previous_access_token
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        use_refresh_token
+        revoke_previous_access_token_on_refresh false
+      end
+    end
+
+    it "revokes the whole record by default" do
+      request.authorize
+
+      expect(refresh_token.reload).to be_revoked
+      expect(refresh_token.refresh_token_revoked_at).to be_nil
+    end
+
+    it "revokes only the refresh token when the previous access token is kept on refresh" do
+      keep_previous_access_token
+
+      request.authorize
+
+      expect(request.error).to be_nil
+      expect(refresh_token.reload).to be_refresh_token_revoked
+      expect(refresh_token).not_to be_revoked
+      expect(refresh_token).to be_accessible
+    end
+
+    it "refuses a refresh token that was revoked on its own" do
+      refresh_token.update_column(:refresh_token_revoked_at, 1.minute.ago)
+
+      request.validate
+
+      expect(request.error).to eq(Doorkeeper::Errors::InvalidGrant)
+    end
+
+    it "refuses a refresh token revoked on its own between validation and the locked section" do
+      keep_previous_access_token
+      request.validate
+      Doorkeeper::AccessToken.where(id: refresh_token.id).update_all(refresh_token_revoked_at: 1.minute.ago)
+
+      expect { request.authorize }.to raise_error(Doorkeeper::Errors::InvalidGrantReuse)
+      expect(Doorkeeper::AccessToken.count).to eq(1)
+    end
+
+    it "revokes the whole record when the option is disabled but the column is absent" do
+      keep_previous_access_token
+      allow(Doorkeeper::AccessToken).to receive(:refresh_token_revoked_at_supported?).and_return(false)
+
+      request.authorize
+
+      expect(refresh_token.reload).to be_revoked
+      expect(refresh_token[:refresh_token_revoked_at]).to be_nil
+    end
+
+    # The Sequel and MongoDB adapters ship their own access token mixins,
+    # which revoke the refresh token together with its access token.
+    context "when the access token model does not implement refresh token revocation" do
+      before do
+        keep_previous_access_token
+        allow(refresh_token).to receive(:respond_to?).and_call_original
+        allow(refresh_token).to receive(:respond_to?).with(:refresh_token_revoked?).and_return(false)
+        allow(refresh_token).to receive(:respond_to?).with(:revoke_refresh_token).and_return(false)
+      end
+
+      it "revokes the whole record" do
+        request.authorize
+
+        expect(request.error).to be_nil
+        expect(refresh_token.reload).to be_revoked
+        expect(refresh_token.refresh_token_revoked_at).to be_nil
+      end
+
+      it "refuses a revoked record" do
+        refresh_token.revoke
+
+        request.validate
+
+        expect(request.error).to eq(Doorkeeper::Errors::InvalidGrant)
+      end
+    end
   end
 
   it "issues a new token for the client" do
@@ -66,14 +159,124 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
     expect(client.reload.access_tokens.max_by(&:created_at).expires_in).to eq(refresh_token.expires_in)
   end
 
-  it "issues a new token for the client with the same expiry as of original token" do
-    allow(server).to receive(:option_defined?).with(:custom_access_token_expires_in).and_return(true)
-    allow(Doorkeeper::AccessToken).to receive(:refresh_token_revoked_on_use?).and_return(false)
+  context "with custom_access_token_expires_in configured" do
+    let(:refresh_token) do
+      FactoryBot.create(:access_token, use_refresh_token: true, expires_in: 1234)
+    end
 
-    described_class.new(server, refresh_token, credentials).authorize
+    before do
+      allow(server).to receive(:option_defined?).with(:custom_access_token_expires_in).and_return(true)
+    end
 
-    # #sort_by used for MongoDB ORM extensions for valid ordering
-    expect(client.reload.access_tokens.max_by(&:created_at).expires_in).to eq(refresh_token.expires_in)
+    # #1364: a lifetime given to the grant the token was first issued with
+    # must survive refreshing, so a callable that has nothing to say about
+    # the refresh_token grant keeps the TTL of the original token instead of
+    # falling back to access_token_expires_in.
+    it "issues a new token with the same expiry as the original token when the callable returns nil" do
+      allow(server).to receive(:custom_access_token_expires_in).and_return(->(_context) {})
+
+      request.authorize
+
+      # #sort_by used for MongoDB ORM extensions for valid ordering
+      expect(client.reload.access_tokens.max_by(&:created_at).expires_in).to eq(1234)
+    end
+
+    it "issues a new token with the expiry the callable returns for the refresh_token grant" do
+      allow(server).to receive(:custom_access_token_expires_in).and_return(
+        ->(context) { context.grant_type == Doorkeeper::OAuth::REFRESH_TOKEN ? 42 : nil },
+      )
+
+      request.authorize
+
+      expect(client.reload.access_tokens.max_by(&:created_at).expires_in).to eq(42)
+    end
+
+    it "issues a never-expiring token when the callable returns Float::INFINITY" do
+      allow(server).to receive(:custom_access_token_expires_in).and_return(->(_context) { Float::INFINITY })
+
+      request.authorize
+
+      expect(client.reload.access_tokens.max_by(&:created_at).expires_in).to be_nil
+    end
+
+    it "calls the callable with the refresh token's application, grant type and scopes" do
+      contexts = []
+      allow(server).to receive(:custom_access_token_expires_in).and_return(->(context) { contexts << context && nil })
+
+      request.authorize
+
+      expect(contexts.size).to eq(1)
+      expect(contexts.first).to have_attributes(
+        client: client,
+        grant_type: Doorkeeper::OAuth::REFRESH_TOKEN,
+        scopes: refresh_token.scopes,
+        resource_owner: nil,
+      )
+    end
+
+    # The other grants pass an OAuth client, which is unwrapped to its
+    # application; the application record passed here must not be unwrapped
+    # itself when the host's model happens to respond to #client.
+    it "hands the callable the application even when the application model responds to #client" do
+      client.define_singleton_method(:client) { :tenant }
+      # Stubbed on the token, since #with_lock reloads it and drops the cached
+      # association along with the singleton method above.
+      allow(refresh_token).to receive(:application).and_return(client)
+      contexts = []
+      allow(server).to receive(:custom_access_token_expires_in).and_return(->(context) { contexts << context && nil })
+
+      request.authorize
+
+      expect(contexts.first.client).to eq(client)
+    end
+  end
+
+  context "with public_client_access_token_expires_in configured" do
+    let(:refresh_token) do
+      FactoryBot.create(:access_token, application: application, use_refresh_token: true, expires_in: nil)
+    end
+
+    before do
+      allow(server).to receive(:public_client_access_token_expires_in).and_return(600)
+    end
+
+    context "when the client is public" do
+      let(:application) { FactoryBot.create(:application, confidential: false) }
+      let(:credentials) { Doorkeeper::ClientAuthentication::Credentials.new(client.uid, nil) }
+
+      # A refresh chain that started before the ceiling was configured is
+      # brought under it on its next refresh; a never-expiring original token
+      # does not get to mint never-expiring tokens forever.
+      it "caps the expiry of the new token" do
+        request.authorize
+
+        expect(request.error).to be_nil
+        expect(client.reload.access_tokens.max_by(&:created_at).expires_in).to eq(600)
+      end
+    end
+
+    context "when the client is confidential" do
+      let(:application) { FactoryBot.create(:application, confidential: true) }
+
+      it "keeps the expiry of the original token" do
+        request.authorize
+
+        expect(request.error).to be_nil
+        expect(client.reload.access_tokens.max_by(&:created_at).expires_in).to be_nil
+      end
+
+      it "keeps the expiry of the original token when the application model responds to #client" do
+        client.define_singleton_method(:client) { Object.new }
+        # Stubbed on the token, since #with_lock reloads it and drops the
+        # cached association along with the singleton method above.
+        allow(refresh_token).to receive(:application).and_return(client)
+
+        request.authorize
+
+        expect(request.error).to be_nil
+        expect(client.reload.access_tokens.max_by(&:created_at).expires_in).to be_nil
+      end
+    end
   end
 
   it "revokes the previous token" do
@@ -100,6 +303,14 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
   it "requires credentials to be valid if provided" do
     credentials = Doorkeeper::ClientAuthentication::Credentials.new("invalid", "invalid")
     request = described_class.new(server, refresh_token, credentials)
+    request.validate
+    expect(request.error).to eq(Doorkeeper::Errors::InvalidClient)
+  end
+
+  # Not invalid_grant: the request did carry client authentication, which is
+  # what failed, not the refresh token's ownership.
+  it "fails client authentication with credentials their authentication method rejected" do
+    request = described_class.new(server, refresh_token, Doorkeeper::ClientAuthentication::RejectedCredentials.new)
     request.validate
     expect(request.error).to eq(Doorkeeper::Errors::InvalidClient)
   end
@@ -240,6 +451,112 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
 
       request.validate
       expect(request.error).to eq(Doorkeeper::Errors::InvalidScope)
+    end
+
+    # RFC 6749 §6: "If a new refresh token is issued, the refresh token scope
+    # MUST be identical to that of the refresh token included by the client
+    # in the request." Narrowing the access token must not narrow the
+    # refresh token issued alongside it.
+    it "issues the new refresh token with the presented refresh token's scope when narrowing" do
+      parameters[:scope] = "public"
+      request.authorize
+
+      new_token = Doorkeeper::AccessToken.last
+      expect(new_token.scopes).to eq(%i[public])
+      expect(new_token.refresh_token_scopes).to eq(%i[public write])
+    end
+
+    context "when the presented refresh token was narrowed on an earlier refresh" do
+      let(:refresh_token) do
+        FactoryBot.create :access_token,
+                          use_refresh_token: true,
+                          scopes: "public",
+                          refresh_token_scopes: "public write"
+      end
+
+      # RFC 6749 §6: an omitted scope "is treated as equal to the scope
+      # originally granted by the resource owner", not to the narrowed
+      # access token's scope.
+      it "restores the granted scope when the scope parameter is omitted" do
+        request.authorize
+
+        new_token = Doorkeeper::AccessToken.last
+        expect(new_token.scopes).to eq(%i[public write])
+        expect(new_token.refresh_token_scopes).to eq(%i[public write])
+      end
+
+      it "accepts a requested scope within the granted scope but wider than the access token's" do
+        parameters[:scope] = "public write"
+        request.authorize
+
+        expect(request.error).to be_nil
+        expect(Doorkeeper::AccessToken.last.scopes).to eq(%i[public write])
+      end
+
+      it "still refuses a scope beyond the granted scope" do
+        parameters[:scope] = "public write update"
+
+        request.validate
+        expect(request.error).to eq(Doorkeeper::Errors::InvalidScope)
+      end
+
+      # Rows that predate the refresh_token_scopes migration carry no
+      # granted scope of their own and keep the pre-column behavior.
+      it "falls back to the access token scope for a row without a stored refresh token scope" do
+        refresh_token.update_column(:refresh_token_scopes, nil)
+        parameters[:scope] = "public write"
+
+        request.validate
+        expect(request.error).to eq(Doorkeeper::Errors::InvalidScope)
+      end
+    end
+
+    context "without the refresh_token_scopes column" do
+      before do
+        allow(Doorkeeper::AccessToken).to receive(:refresh_token_scopes_supported?).and_return(false)
+      end
+
+      it "narrows the refresh token along with the access token, as before the column existed" do
+        parameters[:scope] = "public"
+        request.authorize
+
+        new_token = Doorkeeper::AccessToken.last
+        expect(new_token.scopes).to eq(%i[public])
+        expect(new_token.refresh_token_scopes).to eq(%i[public])
+        expect(new_token[:refresh_token_scopes]).to be_nil
+      end
+    end
+
+    # The Sequel and MongoDB adapters ship their own access token mixins,
+    # which predate the granted-scope API.
+    context "when the access token model does not implement refresh_token_scopes" do
+      let(:refresh_token) do
+        FactoryBot.create :access_token,
+                          use_refresh_token: true,
+                          scopes: "public",
+                          refresh_token_scopes: "public write"
+      end
+
+      before do
+        allow(refresh_token).to receive(:respond_to?).and_call_original
+        allow(refresh_token).to receive(:respond_to?).with(:refresh_token_scopes).and_return(false)
+        allow(Doorkeeper::AccessToken).to receive(:respond_to?).and_call_original
+        allow(Doorkeeper::AccessToken).to receive(:respond_to?).with(:refresh_token_scopes_supported?).and_return(false)
+      end
+
+      it "validates the requested scope against the access token scope, as before the column existed" do
+        parameters[:scope] = "public write"
+
+        request.validate
+        expect(request.error).to eq(Doorkeeper::Errors::InvalidScope)
+      end
+
+      it "issues the refreshed token with the access token scope" do
+        request.authorize
+
+        expect(request.error).to be_nil
+        expect(Doorkeeper::AccessToken.last.scopes).to eq(%i[public])
+      end
     end
   end
 

@@ -234,6 +234,22 @@ RSpec.describe Doorkeeper::AccessToken do
       expect(token.token).to eq "custom_generator_token_Tenant 1"
     end
 
+    it "allows the custom generator to access the resource indicators" do
+      module CustomGeneratorArgs
+        def self.generate(opts = {})
+          "custom_generator_token_#{opts[:resource]}"
+        end
+      end
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        access_token_generator "CustomGeneratorArgs"
+      end
+
+      token = FactoryBot.create :access_token, resource: "https://api.example.com"
+      expect(token.token).to eq "custom_generator_token_https://api.example.com"
+    end
+
     it "raises an error if the custom object does not support generate" do
       module NoGenerate
       end
@@ -386,6 +402,284 @@ RSpec.describe Doorkeeper::AccessToken do
     end
   end
 
+  describe "refresh_token_scopes" do
+    it "records the access token scope as the granted scope when a refresh token is generated" do
+      token = FactoryBot.create :access_token, use_refresh_token: true, scopes: "public write"
+
+      expect(token.refresh_token_scopes_string).to eq("public write")
+      expect(token.refresh_token_scopes).to eq(%i[public write])
+      expect(token.reload.refresh_token_scopes).to eq(%i[public write])
+    end
+
+    it "keeps a granted scope given explicitly, wider than the access token scope" do
+      token = FactoryBot.create :access_token,
+                                use_refresh_token: true,
+                                scopes: "public",
+                                refresh_token_scopes: "public write"
+
+      expect(token.scopes).to eq(%i[public])
+      expect(token.refresh_token_scopes).to eq(%i[public write])
+    end
+
+    it "normalizes the stored value like scopes=" do
+      token = FactoryBot.build :access_token
+      token.refresh_token_scopes = %w[write public]
+      expect(token.refresh_token_scopes_string).to eq("write public")
+
+      token.refresh_token_scopes = Doorkeeper::OAuth::Scopes.from_string("public  write")
+      expect(token.refresh_token_scopes_string).to eq("public write")
+    end
+
+    it "is not recorded for a token issued without a refresh token" do
+      token = FactoryBot.create :access_token, scopes: "public write"
+
+      expect(token.refresh_token_scopes_string).to be_nil
+    end
+
+    it "follows the access token scope when it changes between validation and save" do
+      token = FactoryBot.build :access_token, use_refresh_token: true, scopes: "public write"
+      token.valid?
+      expect(token.refresh_token_scopes_string).to eq("public write")
+
+      token.scopes = "public"
+      token.save!
+
+      expect(token.refresh_token_scopes_string).to eq("public")
+      expect(token.reload.refresh_token_scopes).to eq(%i[public])
+    end
+
+    it "keeps an explicitly given granted scope when the access token scope changes before save" do
+      token = FactoryBot.build :access_token,
+                               use_refresh_token: true,
+                               scopes: "public write",
+                               refresh_token_scopes: "public write"
+      token.valid?
+
+      token.scopes = "public"
+      token.save!
+
+      expect(token.scopes).to eq(%i[public])
+      expect(token.reload.refresh_token_scopes).to eq(%i[public write])
+    end
+
+    it "treats an explicitly blank granted scope as not given" do
+      token = FactoryBot.build :access_token, use_refresh_token: true, scopes: "public write"
+      token.refresh_token_scopes = ""
+      token.save!
+
+      expect(token.reload.refresh_token_scopes_string).to eq("public write")
+    end
+
+    it "falls back to the access token scope when nothing is stored" do
+      token = FactoryBot.create :access_token, use_refresh_token: true, scopes: "public write"
+      token.update_column(:refresh_token_scopes, nil)
+
+      expect(token.reload.refresh_token_scopes).to eq(%i[public write])
+    end
+
+    context "without the refresh_token_scopes column" do
+      before do
+        allow(described_class).to receive(:refresh_token_scopes_supported?).and_return(false)
+      end
+
+      it "reports the access token scope and leaves the column alone" do
+        token = FactoryBot.create :access_token, use_refresh_token: true, scopes: "public write"
+
+        expect(token.refresh_token_scopes_string).to be_nil
+        expect(token.refresh_token_scopes).to eq(%i[public write])
+        expect(token[:refresh_token_scopes]).to be_nil
+      end
+
+      it "ignores an assigned refresh token scope instead of writing the missing column" do
+        token = FactoryBot.create(
+          :access_token,
+          use_refresh_token: true, scopes: "public write", refresh_token_scopes: "public",
+        )
+
+        expect(token.refresh_token_scopes).to eq(%i[public write])
+        expect(token[:refresh_token_scopes]).to be_nil
+      end
+    end
+  end
+
+  describe "refresh token revocation" do
+    def keep_previous_access_token
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        use_refresh_token
+        revoke_previous_access_token_on_refresh false
+      end
+    end
+
+    describe ".refresh_token_revoked_at_supported?" do
+      it "is true when the refresh_token_revoked_at column exists" do
+        expect(described_class.refresh_token_revoked_at_supported?).to be(true)
+      end
+
+      it "is false when the column is absent" do
+        allow(described_class).to receive(:column_names)
+          .and_return(described_class.column_names - ["refresh_token_revoked_at"])
+
+        expect(described_class.refresh_token_revoked_at_supported?).to be(false)
+      end
+    end
+
+    describe ".previous_access_token_kept_on_refresh?" do
+      it "is false by default even though the column exists" do
+        expect(described_class.previous_access_token_kept_on_refresh?).to be(false)
+      end
+
+      it "is true when the option is disabled and the column exists" do
+        keep_previous_access_token
+
+        expect(described_class.previous_access_token_kept_on_refresh?).to be(true)
+      end
+
+      it "is false when the option is disabled but the column is absent" do
+        keep_previous_access_token
+        allow(described_class).to receive(:refresh_token_revoked_at_supported?).and_return(false)
+
+        expect(described_class.previous_access_token_kept_on_refresh?).to be(false)
+      end
+    end
+
+    describe "#refresh_token_revoked?" do
+      let(:token) { FactoryBot.create :access_token, use_refresh_token: true }
+
+      it "is false for a token that was never revoked" do
+        expect(token).not_to be_refresh_token_revoked
+      end
+
+      it "is true for a revoked record without a refresh token revocation time (no backfill needed)" do
+        token.revoke
+
+        expect(token.refresh_token_revoked_at).to be_nil
+        expect(token).to be_refresh_token_revoked
+      end
+
+      it "is true when only the refresh token was revoked, while the access token stays accessible" do
+        token.update_column(:refresh_token_revoked_at, 1.minute.ago)
+
+        expect(token).to be_refresh_token_revoked
+        expect(token).not_to be_revoked
+        expect(token).to be_accessible
+      end
+
+      it "is false while the refresh token revocation time is in the future" do
+        token.update_column(:refresh_token_revoked_at, 1.minute.from_now)
+
+        expect(token).not_to be_refresh_token_revoked
+      end
+
+      it "does not depend on the current value of the option" do
+        token.update_column(:refresh_token_revoked_at, 1.minute.ago)
+
+        expect(Doorkeeper.config.revoke_previous_access_token_on_refresh).to be(true)
+        expect(token).to be_refresh_token_revoked
+      end
+
+      it "follows #revoked? when the column is absent" do
+        allow(described_class).to receive(:refresh_token_revoked_at_supported?).and_return(false)
+
+        expect(token).not_to be_refresh_token_revoked
+        token.revoke
+        expect(token).to be_refresh_token_revoked
+      end
+    end
+
+    describe "#revoke_refresh_token" do
+      let(:token) { FactoryBot.create :access_token, use_refresh_token: true }
+
+      context "when the previous access token is kept on refresh" do
+        before { keep_previous_access_token }
+
+        it "revokes the refresh token and leaves the access token accessible" do
+          token.revoke_refresh_token
+          token.reload
+
+          expect(token).to be_refresh_token_revoked
+          expect(token.refresh_token_revoked_at).to be_present
+          expect(token.revoked_at).to be_nil
+          expect(token).to be_accessible
+        end
+
+        it "uses the given clock" do
+          clock = class_double(Time, now: Time.utc(2026, 1, 1))
+
+          token.revoke_refresh_token(clock)
+
+          expect(token.reload.refresh_token_revoked_at).to eq(Time.utc(2026, 1, 1))
+        end
+
+        it "writes through the primary database role when multiple database roles are enabled" do
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            use_refresh_token
+            revoke_previous_access_token_on_refresh false
+            enable_multiple_database_roles
+          end
+
+          expect(ActiveRecord::Base).to receive(:connected_to).with(role: :writing).and_call_original
+
+          token.revoke_refresh_token
+          expect(token.reload).to be_refresh_token_revoked
+        end
+
+        it "does nothing when the refresh token is already revoked" do
+          token.update_column(:refresh_token_revoked_at, 1.hour.ago)
+
+          expect { token.revoke_refresh_token }.not_to(change { token.reload.refresh_token_revoked_at })
+        end
+
+        it "does nothing when the whole record is already revoked" do
+          token.revoke
+
+          token.revoke_refresh_token
+
+          expect(token.reload.refresh_token_revoked_at).to be_nil
+        end
+
+        it "keeps the refresh token revoked after the option is turned back on" do
+          token.revoke_refresh_token
+
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            use_refresh_token
+          end
+
+          expect(token.reload).to be_refresh_token_revoked
+        end
+
+        it "lets #revoke still revoke the whole record" do
+          token.revoke_refresh_token
+          token.revoke
+
+          expect(token.reload).to be_revoked
+          expect(token).not_to be_accessible
+        end
+      end
+
+      it "revokes the whole record by default" do
+        token.revoke_refresh_token
+        token.reload
+
+        expect(token).to be_revoked
+        expect(token.refresh_token_revoked_at).to be_nil
+      end
+
+      it "revokes the whole record when the option is disabled but the column is absent" do
+        keep_previous_access_token
+        allow(described_class).to receive(:refresh_token_revoked_at_supported?).and_return(false)
+
+        token.revoke_refresh_token
+        token.reload
+
+        expect(token).to be_revoked
+        expect(token[:refresh_token_revoked_at]).to be_nil
+      end
+    end
+  end
+
   describe "validations" do
     it "is valid without resource_owner_id" do
       # For client credentials flow
@@ -530,6 +824,17 @@ RSpec.describe Doorkeeper::AccessToken do
       described_class.revoke_all_for(application.id, resource_owner)
 
       expect(access_token_for_different_owner.reload).not_to be_revoked
+    end
+  end
+
+  # ORM extensions are free to override `find_access_token_in_batches` and
+  # `authorized_tokens_for`, so the shared lookup answers nil for a missing
+  # relation rather than raising.
+  describe ".find_matching_token" do
+    it "returns nil when there is no relation to search" do
+      scopes = Doorkeeper::OAuth::Scopes.from_string("public")
+
+      expect(described_class.find_matching_token(nil, nil, nil, scopes)).to be_nil
     end
   end
 
@@ -861,6 +1166,53 @@ RSpec.describe Doorkeeper::AccessToken do
       end
     end
 
+    context "when a matching token has its refresh token revoked on its own" do
+      let!(:existing) do
+        FactoryBot.create(:access_token, default_attributes.merge(use_refresh_token: true)).tap do |token|
+          token.update_column(:refresh_token_revoked_at, 1.minute.ago)
+        end
+      end
+
+      it "does not reuse it for a request that expects a refresh token" do
+        expect(existing).to be_accessible
+
+        token = nil
+        expect do
+          token = described_class.find_or_create_for(
+            application: application, resource_owner: resource_owner,
+            scopes: scopes, use_refresh_token: true,
+          )
+        end.to(change { described_class.count }.by(1))
+
+        expect(token).not_to eq(existing)
+        expect(token).not_to be_refresh_token_revoked
+      end
+
+      it "reuses an older matching token whose refresh token is still usable" do
+        older = FactoryBot.create :access_token, default_attributes.merge(
+          use_refresh_token: true, created_at: 1.minute.ago,
+        )
+
+        token = described_class.find_or_create_for(
+          application: application, resource_owner: resource_owner,
+          scopes: scopes, use_refresh_token: true,
+        )
+
+        expect(token).to eq(older)
+      end
+
+      it "reuses it again once the column is gone" do
+        allow(described_class).to receive(:refresh_token_revoked_at_supported?).and_return(false)
+
+        token = described_class.find_or_create_for(
+          application: application, resource_owner: resource_owner,
+          scopes: scopes, use_refresh_token: true,
+        )
+
+        expect(token).to eq(existing)
+      end
+    end
+
     context "when the request does not expect a refresh token" do
       it "reuses a matching token that has no refresh token" do
         existing = FactoryBot.create :access_token, default_attributes.merge(use_refresh_token: false)
@@ -918,6 +1270,151 @@ RSpec.describe Doorkeeper::AccessToken do
           )
           expect(token).to eq(older)
         end.not_to(change { described_class.count })
+      end
+    end
+
+    # RFC 6749 §6: a refresh token carries the scope of the grant it was
+    # issued for. A token narrowed on refresh keeps the wider granted scope
+    # on its refresh token, so it must not be reused for a grant of the
+    # narrower scope only.
+    context "when a matching token's refresh token was granted a wider scope" do
+      let(:narrowed_attributes) do
+        default_attributes.merge(
+          scopes: "public", refresh_token_scopes: "public write", use_refresh_token: true,
+        )
+      end
+      let(:requested_scopes) { Doorkeeper::OAuth::Scopes.from_string("public") }
+
+      it "does not reuse it for a grant of the narrower scope" do
+        narrowed = FactoryBot.create :access_token, narrowed_attributes
+
+        token = nil
+        expect do
+          token = described_class.find_or_create_for(
+            application: application, resource_owner: resource_owner,
+            scopes: requested_scopes, use_refresh_token: true,
+          )
+        end.to(change { described_class.count }.by(1))
+
+        expect(token).not_to eq(narrowed)
+        expect(token.scopes).to eq(%i[public])
+        expect(token.refresh_token_scopes).to eq(%i[public])
+      end
+
+      it "reuses an older matching token whose refresh token carries the granted scope" do
+        older = FactoryBot.create :access_token,
+                                  default_attributes.merge(scopes: "public", use_refresh_token: true, created_at: 1.hour.ago)
+        FactoryBot.create :access_token, narrowed_attributes
+
+        expect do
+          token = described_class.find_or_create_for(
+            application: application, resource_owner: resource_owner,
+            scopes: requested_scopes, use_refresh_token: true,
+          )
+          expect(token).to eq(older)
+        end.not_to(change { described_class.count })
+      end
+
+      it "reuses a matching token without a refresh token regardless of its stored granted scope" do
+        existing = FactoryBot.create :access_token, default_attributes.merge(scopes: "public")
+        existing.update_column(:refresh_token_scopes, "public write")
+
+        expect do
+          token = described_class.find_or_create_for(
+            application: application, resource_owner: resource_owner,
+            scopes: requested_scopes, use_refresh_token: false,
+          )
+          expect(token).to eq(existing)
+        end.not_to(change { described_class.count })
+      end
+
+      it "reuses a matching row that predates the refresh_token_scopes migration" do
+        existing = FactoryBot.create :access_token, default_attributes.merge(use_refresh_token: true)
+        existing.update_column(:refresh_token_scopes, nil)
+
+        expect do
+          token = described_class.find_or_create_for(
+            application: application, resource_owner: resource_owner,
+            scopes: scopes, use_refresh_token: true,
+          )
+          expect(token).to eq(existing)
+        end.not_to(change { described_class.count })
+      end
+
+      context "without the refresh_token_scopes column" do
+        before do
+          allow(described_class).to receive(:refresh_token_scopes_supported?).and_return(false)
+        end
+
+        it "matches on the access token scope alone" do
+          existing = FactoryBot.create :access_token, default_attributes.merge(use_refresh_token: true)
+
+          expect do
+            token = described_class.find_or_create_for(
+              application: application, resource_owner: resource_owner,
+              scopes: scopes, use_refresh_token: true,
+            )
+            expect(token).to eq(existing)
+          end.not_to(change { described_class.count })
+        end
+      end
+    end
+
+    # A token handed out again is issued to the client as much as a new one,
+    # so one that would outlive the cap public_client_access_token_expires_in
+    # puts on a public client (issued before the cap was configured, or while
+    # the application was confidential) is not reused.
+    context "when public_client_access_token_expires_in is configured" do
+      before do
+        config_is_set(:public_client_access_token_expires_in, 10.minutes)
+        application.update!(confidential: false)
+      end
+
+      def find_or_create_token
+        described_class.find_or_create_for(
+          application: application, resource_owner: resource_owner,
+          scopes: scopes, expires_in: 10.minutes, use_refresh_token: false,
+        )
+      end
+
+      it "does not reuse a never-expiring token for a public client" do
+        existing = FactoryBot.create :access_token, default_attributes.merge(expires_in: nil)
+
+        token = nil
+        expect { token = find_or_create_token }.to(change { described_class.count }.by(1))
+
+        expect(token).not_to eq(existing)
+        expect(token.expires_in).to eq(600)
+      end
+
+      it "does not reuse a token with more lifetime left than the cap for a public client" do
+        existing = FactoryBot.create :access_token, default_attributes.merge(expires_in: 1.day)
+
+        token = nil
+        expect { token = find_or_create_token }.to(change { described_class.count }.by(1))
+
+        expect(token).not_to eq(existing)
+      end
+
+      it "reuses a token that fits under the cap" do
+        existing = FactoryBot.create :access_token, default_attributes.merge(expires_in: 10.minutes)
+
+        expect { expect(find_or_create_token).to eq(existing) }.not_to(change { described_class.count })
+      end
+
+      it "reuses an older matching token that fits under the cap" do
+        older = FactoryBot.create :access_token,
+                                  default_attributes.merge(expires_in: 10.minutes, created_at: 1.minute.ago)
+        FactoryBot.create :access_token, default_attributes.merge(expires_in: nil)
+
+        expect { expect(find_or_create_token).to eq(older) }.not_to(change { described_class.count })
+      end
+
+      it "reuses a never-expiring token for a confidential client" do
+        application.update!(confidential: true)
+        existing = FactoryBot.create :access_token, default_attributes.merge(expires_in: nil)
+
+        expect { expect(find_or_create_token).to eq(existing) }.not_to(change { described_class.count })
       end
     end
   end
@@ -1069,8 +1566,49 @@ RSpec.describe Doorkeeper::AccessToken do
       expect(token.reload.previous_refresh_token).to eq("previous")
     end
 
+    it "revokes the record of the previous refresh token" do
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: previous.refresh_token)
+
+      token.revoke_previous_refresh_token!
+
+      expect(previous.reload).to be_revoked
+      expect(previous.refresh_token_revoked_at).to be_nil
+      expect(token.reload.previous_refresh_token).to eq("")
+    end
+
+    it "revokes only the previous refresh token when the previous access token is kept on refresh" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        use_refresh_token
+        revoke_previous_access_token_on_refresh false
+      end
+
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: previous.refresh_token)
+
+      token.revoke_previous_refresh_token!
+
+      expect(previous.reload).to be_refresh_token_revoked
+      expect(previous).to be_accessible
+      expect(token.reload.previous_refresh_token).to eq("")
+    end
+
     it "clears the attribute even when the previous token no longer exists" do
       token = FactoryBot.create(:access_token, previous_refresh_token: "vanished")
+
+      token.revoke_previous_refresh_token!
+
+      expect(token.reload.previous_refresh_token).to eq("")
+    end
+
+    # ORM extensions reimplement the model mixins without the multiple database
+    # roles support of the ActiveRecord one, so the attribute has to be cleared
+    # without `with_primary_role` too.
+    it "clears the attribute on an ORM without primary role support" do
+      token = FactoryBot.create(:access_token, previous_refresh_token: "previous")
+      allow(token.class).to receive(:respond_to?).and_call_original
+      allow(token.class).to receive(:respond_to?).with(:with_primary_role).and_return(false)
 
       token.revoke_previous_refresh_token!
 

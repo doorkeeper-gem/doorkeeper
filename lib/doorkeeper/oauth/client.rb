@@ -31,12 +31,18 @@ module Doorkeeper
 
       def self.find(uid, method = Doorkeeper.config.application_model.method(:by_uid))
         return unless (application = method.call(uid))
+        return if ClientIdMetadataDocument.orphaned?(application) ||
+                  ClientIdMetadataDocument.other_client?(application, uid)
 
         new(application)
       end
 
       def self.authenticate(credentials, method = Doorkeeper.config.application_model.method(:by_uid_and_secret))
         return if credentials.blank?
+        # The request carried client authentication that its method refused
+        # (see RejectedCredentials), so no client is authenticated and no
+        # lookup is attempted.
+        return if credentials.rejected?
 
         # Credentials that were fully authenticated by their client
         # authentication method (e.g. a verified private_key_jwt assertion)
@@ -44,6 +50,8 @@ module Doorkeeper
         return find(credentials.uid) if credentials.respond_to?(:pre_authenticated?) && credentials.pre_authenticated?
 
         return unless (application = method.call(credentials.uid, credentials.secret))
+        return if ClientIdMetadataDocument.orphaned?(application) ||
+                  ClientIdMetadataDocument.other_client?(application, credentials.uid)
 
         new(application)
       end

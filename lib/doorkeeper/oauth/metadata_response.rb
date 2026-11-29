@@ -25,18 +25,20 @@ module Doorkeeper
             token_endpoint: token_endpoint,
             revocation_endpoint: revocation_endpoint,
             introspection_endpoint: (introspection_endpoint if introspection_enabled?),
-            scopes_supported: scopes_supported,
+            scopes_supported: scopes_supported.presence,
             response_types_supported: response_types_supported,
             response_modes_supported: response_modes_supported,
             grant_types_supported: grant_types_supported,
             token_endpoint_auth_methods_supported: token_endpoint_auth_methods_supported,
-            code_challenge_methods_supported: code_challenge_methods_supported,
+            token_endpoint_auth_signing_alg_values_supported: token_endpoint_auth_signing_alg_values_supported,
+            code_challenge_methods_supported: code_challenge_methods_supported.presence,
             # RFC 9207: true only when an issuer is configured, matching the
             # condition under which the iss parameter is emitted. false survives
             # the compaction below, so it is advertised explicitly.
             authorization_response_iss_parameter_supported: config.issuer.present?,
             # RFC 8707: advertise resource indicator support when configured.
             resource_indicators_supported: resource_indicators_supported?,
+            client_id_metadata_document_supported: (true if config.use_client_id_metadata_documents?),
           }
           data.compact!
 
@@ -55,7 +57,9 @@ module Doorkeeper
 
       def headers
         {
-          "Cache-Control" => "public",
+          # The document is built from the request host, so a shared cache
+          # must not hand one request's answer to the next (RFC 9111 §5.2.2.7).
+          "Cache-Control" => "private",
           "Content-Type" => "application/json; charset=utf-8",
         }
       end
@@ -149,6 +153,25 @@ module Doorkeeper
         config.client_authentication_methods.filter_map do |method|
           method.name.to_s if Doorkeeper::ClientAuthentication.get(method.name)
         end
+      end
+
+      # RFC 8414 §2: the entry MUST be present when private_key_jwt or
+      # client_secret_jwt is among the advertised methods, and no default is
+      # implied when it is omitted. The values are asked of the advertised
+      # methods themselves rather than read off Doorkeeper's own
+      # private_key_jwt, so an assertion-based method a host application
+      # registered is published with the algorithms it declares; where no
+      # advertised method declares any, the entry is left out.
+      #
+      # The same section goes on: 'The value "none" MUST NOT be used.'
+      # Doorkeeper's own private_key_jwt never declares it, so it is dropped
+      # here for the method of a host application that does.
+      def token_endpoint_auth_signing_alg_values_supported
+        algorithms = config.client_authentication_methods.flat_map do |method|
+          Doorkeeper::ClientAuthentication.get(method.name)&.auth_signing_alg_values || []
+        end
+
+        (algorithms.uniq - ["none"]).presence
       end
 
       def code_challenge_methods_supported

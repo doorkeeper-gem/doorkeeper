@@ -13,7 +13,7 @@ module Doorkeeper
         record.errors.add(attribute, :blank)
       else
         value.split.each do |val|
-          next if oob_redirect_uri?(val)
+          next if handled_as_oob_redirect_uri?(record, attribute, val)
 
           uri = ::URI.parse(val)
           record.errors.add(attribute, :forbidden_uri) if forbidden_uri?(uri)
@@ -30,12 +30,20 @@ module Doorkeeper
 
     private
 
-    def oob_redirect_uri?(uri)
-      Doorkeeper::OAuth::NonStandard::IETF_WG_OAUTH2_OOB_METHODS.include?(uri)
+    # An out-of-band URI is no URI to parse; it is accepted only with allow_oob_redirect_uris.
+    def handled_as_oob_redirect_uri?(record, attribute, uri)
+      return false unless Doorkeeper::OAuth::NonStandard::IETF_WG_OAUTH2_OOB_METHODS.include?(uri)
+
+      record.errors.add(attribute, :forbidden_uri) unless Doorkeeper.config.allow_oob_redirect_uris
+      true
     end
 
+    # Script schemes are refused before the host application's rule is
+    # consulted, so a `forbid_redirect_uri` that rejects them too does not
+    # report the error twice.
     def forbidden_uri?(uri)
-      Doorkeeper.config.forbid_redirect_uri.call(uri)
+      Doorkeeper::OAuth::Helpers::URIChecker.script_scheme?(uri) ||
+        Doorkeeper.config.forbid_redirect_uri.call(uri)
     end
 
     def unspecified_scheme?(uri)
@@ -48,8 +56,13 @@ module Doorkeeper
       uri.is_a?(URI::HTTP) && uri.host.blank?
     end
 
+    # A redirect URI must be absolute, i.e. carry a scheme. A URI without one
+    # is a relative reference (RFC 3986 Section 4.2) and is rejected. This
+    # includes a network-path reference such as "//example.com", which parses
+    # with no scheme but a host: a user agent resolves it against the current
+    # scheme, so it must not be accepted as a redirect URI.
     def relative_uri?(uri)
-      uri.scheme.nil? && uri.host.blank?
+      uri.scheme.nil?
     end
 
     def invalid_ssl_uri?(uri)

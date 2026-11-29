@@ -45,16 +45,19 @@ module Doorkeeper
           # because the old token is revoked later when the new token is used.
           # This allows multiple concurrent refresh requests to succeed during the
           # transition period, after which the old refresh token will be revoked.
-          raise Errors::InvalidGrantReuse if refresh_token.revoked?
+          raise Errors::InvalidGrantReuse if refresh_token_revoked?
 
+          # Presenting this refresh token proves the client received it, so
+          # the transition period of the one it replaced is over.
+          refresh_token.revoke_previous_refresh_token!
           create_access_token
         else
           # Use locking when refresh tokens are revoked immediately
           # to prevent race conditions where multiple tokens could be created
           refresh_token.with_lock do
-            raise Errors::InvalidGrantReuse if refresh_token.revoked?
+            raise Errors::InvalidGrantReuse if refresh_token_revoked?
 
-            refresh_token.revoke
+            revoke_refresh_token
             create_access_token
           end
         end
@@ -65,19 +68,58 @@ module Doorkeeper
         Doorkeeper.config.access_token_model.refresh_token_revoked_on_use?
       end
 
+      # The presented refresh token can be revoked on its own, leaving the
+      # access token it was issued with usable (see
+      # `AccessTokenMixin#refresh_token_revoked?`). An access token model
+      # that does not implement it (the Sequel and MongoDB adapters ship
+      # their own mixins) revokes both together, so the record's own state
+      # is the answer.
+      def refresh_token_revoked?
+        if refresh_token.respond_to?(:refresh_token_revoked?)
+          refresh_token.refresh_token_revoked?
+        else
+          refresh_token.revoked?
+        end
+      end
+
+      # Revokes the presented refresh token only, or the whole record when
+      # the previous access token is not kept on refresh (the default) or
+      # the model does not implement `revoke_refresh_token`.
+      def revoke_refresh_token
+        if refresh_token.respond_to?(:revoke_refresh_token)
+          refresh_token.revoke_refresh_token
+        else
+          refresh_token.revoke
+        end
+      end
+
+      # RFC 6749 §6: a `scope` parameter that is omitted "is treated as equal
+      # to the scope originally granted by the resource owner", and a
+      # requested scope must not exceed it. Both are the scope the presented
+      # refresh token carries, not the scope of the access token issued with
+      # it, which the client may have narrowed on an earlier refresh.
       def default_scopes
-        refresh_token.scopes
+        granted_scopes
+      end
+
+      # Scope of the presented refresh token. Without the
+      # `refresh_token_scopes` column the model reports the access token
+      # scope here, which is the behavior Doorkeeper had before the column
+      # existed. An access token model that does not implement
+      # `refresh_token_scopes` at all (the Sequel and MongoDB adapters ship
+      # their own mixins) gets that same behavior.
+      def granted_scopes
+        @granted_scopes ||= refresh_token.try(:refresh_token_scopes) || refresh_token.scopes
+      end
+
+      # True when the access token model implements the granted-scope API
+      # and has the column to store it.
+      def refresh_token_scopes_supported?
+        Doorkeeper.config.access_token_model.try(:refresh_token_scopes_supported?)
       end
 
       def create_access_token
         attributes = {}.merge(custom_token_attributes_with_data)
-
-        resource_owner =
-          if Doorkeeper.config.polymorphic_resource_owner?
-            refresh_token.resource_owner
-          else
-            refresh_token.resource_owner_id
-          end
 
         if refresh_token_revoked_on_use?
           attributes[:previous_refresh_token] = refresh_token.refresh_token
@@ -96,27 +138,67 @@ module Doorkeeper
           attributes[:resource] = refresh_token.resource
         end
 
-        # RFC6749
-        # 1.5.  Refresh Token
-        #
-        # Refresh tokens are issued to the client by the authorization server and are
-        # used to obtain a new access token when the current access token
-        # becomes invalid or expires, or to obtain additional access tokens
-        # with identical or narrower scope (access tokens may have a shorter
-        # lifetime and fewer permissions than authorized by the resource
-        # owner).
-        #
-        # Here we assume that TTL of the token received after refreshing should be
-        # the same as that of the original token.
-        #
+        # RFC 6749 §6: "If a new refresh token is issued, the refresh token
+        # scope MUST be identical to that of the refresh token included by
+        # the client in the request." Carried explicitly so that a narrowed
+        # access token does not narrow the refresh token issued with it.
+        attributes[:refresh_token_scopes] = granted_scopes.to_s if refresh_token_scopes_supported?
+
         @access_token = Doorkeeper.config.access_token_model.create_for(
           application: refresh_token.application,
           resource_owner: resource_owner,
           scopes: scopes,
-          expires_in: refresh_token.expires_in,
+          expires_in: access_token_expires_in,
           use_refresh_token: true,
           **attributes,
         )
+      end
+
+      def resource_owner
+        if Doorkeeper.config.polymorphic_resource_owner?
+          refresh_token.resource_owner
+        else
+          refresh_token.resource_owner_id
+        end
+      end
+
+      # RFC6749
+      # 1.5.  Refresh Token
+      #
+      # Refresh tokens are issued to the client by the authorization server and are
+      # used to obtain a new access token when the current access token
+      # becomes invalid or expires, or to obtain additional access tokens
+      # with identical or narrower scope (access tokens may have a shorter
+      # lifetime and fewer permissions than authorized by the resource
+      # owner).
+      #
+      # The TTL of the refreshed token is therefore that of the original token,
+      # so that a lifetime given to the grant the token was first issued with
+      # survives refreshing (#1364). +custom_access_token_expires_in+ is still
+      # consulted, with +Doorkeeper::OAuth::REFRESH_TOKEN+ as the grant type,
+      # so a host can decide the TTL of refreshed tokens explicitly; the TTL
+      # of the original token is only inherited when the callable returns nil
+      # for this grant (or none is configured).
+      #
+      # The context carries the resource owner record only with a polymorphic
+      # resource owner; otherwise the refresh token stores its id alone, and
+      # +resource_owner+ is nil as in the client_credentials grant.
+      #
+      # The context is built directly rather than through
+      # +Authorization::Token.build_context+, which unwraps its argument
+      # through #application or #client: that suits the OAuth client the other
+      # grants pass, but would replace this application record with whatever
+      # an application model responding to either method returns (a
+      # +belongs_to :client+ association, say).
+      def access_token_expires_in
+        context = Authorization::Context.new(
+          client: refresh_token.application,
+          grant_type: grant_type,
+          scopes: scopes,
+          resource_owner: Doorkeeper.config.polymorphic_resource_owner? ? resource_owner : nil,
+        )
+
+        Authorization::Token.access_token_expires_in(server, context) { refresh_token.expires_in }
       end
 
       def validate_token_presence
@@ -126,7 +208,7 @@ module Doorkeeper
       end
 
       def validate_token
-        refresh_token.present? && !refresh_token.revoked?
+        refresh_token.present? && !refresh_token_revoked?
       end
 
       def validate_client
@@ -147,7 +229,7 @@ module Doorkeeper
         if @original_scopes.present?
           ScopeChecker.valid?(
             scope_str: @original_scopes,
-            server_scopes: refresh_token.scopes,
+            server_scopes: granted_scopes,
           )
         else
           true
@@ -171,10 +253,13 @@ module Doorkeeper
         # enforce against. Ignore the `resource` parameter.
         return true if validator.nil? && original_resources.blank?
 
+        # The validator receives the OAuth client, as it does at the
+        # authorization endpoint and for every other grant, rather than the
+        # application record #client holds here.
         @resolved_resource_indicators = ResourceIndicatorValidator.validate!(
           @raw_resource_indicators,
           config_validator: validator,
-          client: client,
+          client: client && Doorkeeper::OAuth::Client.new(client),
           grant_resource_indicators: original_resources,
         )
         true

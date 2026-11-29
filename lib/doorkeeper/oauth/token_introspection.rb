@@ -108,7 +108,7 @@ module Doorkeeper
       def success_response
         response = {
           active: true,
-          scope: @token.scopes_string,
+          scope: scopes_string,
           client_id: @token.try(:application).try(:uid),
           iat: @token.created_at.to_i,
         }
@@ -196,15 +196,40 @@ module Doorkeeper
       # The presented token can be valid only if it is not revoked; an access
       # token must additionally be unexpired. A refresh token has no expiry of
       # its own and stays usable at the token endpoint after its paired access
-      # token expires, so that expiry is not consulted here.
+      # token expires, so that expiry is not consulted here. It can however be
+      # revoked on its own (`revoke_previous_access_token_on_refresh false`),
+      # in which case the access token of the same record stays active.
       def valid_token?
         return false if @token.blank?
 
-        refresh_token_presented? ? !@token.revoked? : @token.accessible?
+        refresh_token_presented? ? !refresh_token_revoked? : @token.accessible?
+      end
+
+      # Models that do not implement `refresh_token_revoked?` (the Sequel and
+      # MongoDB adapters ship their own mixins) revoke both tokens together.
+      def refresh_token_revoked?
+        if @token.respond_to?(:refresh_token_revoked?)
+          @token.refresh_token_revoked?
+        else
+          @token.revoked?
+        end
       end
 
       def refresh_token_presented?
         @token_type == :refresh_token
+      end
+
+      # RFC 7662 §2.2: `scope` describes the presented token. A refresh token
+      # carries the scope originally granted by the resource owner
+      # (RFC 6749 §6), which can be wider than the scope of the access token
+      # it was issued with when the client narrowed that one on a refresh.
+      # Models without a stored granted scope (no `refresh_token_scopes`
+      # column, or a row created before its migration) report the access
+      # token scope, as before.
+      def scopes_string
+        return @token.scopes_string unless refresh_token_presented?
+
+        @token.try(:refresh_token_scopes_string).presence || @token.scopes_string
       end
 
       def valid_authorized_token?

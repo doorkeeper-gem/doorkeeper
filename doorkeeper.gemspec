@@ -15,7 +15,8 @@ Gem::Specification.new do |gem|
   gem.license     = "MIT"
 
   gem.files = Dir[
-    "{app,config,lib,vendor}/**/*",
+    "{app,config,lib}/**/*",
+    "vendor/assets/**/*",
     "CHANGELOG.md",
     "MIT-LICENSE",
     "README.md",
@@ -32,11 +33,11 @@ Gem::Specification.new do |gem|
   }
 
   gem.add_dependency "railties", ">= 5"
-  gem.required_ruby_version = ">= 2.7"
+  gem.required_ruby_version = ">= 3.2"
 
   gem.add_development_dependency "appraisal"
   gem.add_development_dependency "capybara"
-  gem.add_development_dependency "coveralls_reborn"
+  gem.add_development_dependency "simplecov", "~> 1.1"
   gem.add_development_dependency "database_cleaner", "~> 2.0"
   gem.add_development_dependency "factory_bot", "~> 6.0"
   gem.add_development_dependency "generator_spec", "~> 0.10.0"

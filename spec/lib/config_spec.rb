@@ -115,6 +115,130 @@ RSpec.describe Doorkeeper::Config do
     end
   end
 
+  describe "public_client_access_token_expires_in" do
+    it "is nil by default" do
+      expect(config.public_client_access_token_expires_in).to be_nil
+    end
+
+    it "can change the value" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        public_client_access_token_expires_in 1.hour
+      end
+
+      expect(config.public_client_access_token_expires_in).to eq(1.hour)
+    end
+  end
+
+  describe "allow_client_credentials_grant_for_public_clients" do
+    it "is false by default" do
+      expect(config.allow_client_credentials_grant_for_public_clients).to be(false)
+    end
+
+    it "can change the value" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        allow_client_credentials_grant_for_public_clients true
+      end
+
+      expect(config.allow_client_credentials_grant_for_public_clients).to be(true)
+    end
+  end
+
+  describe "#allow_grant_flow_for_client?" do
+    let(:confidential_client) { FactoryBot.build(:application, confidential: true) }
+    let(:public_client) { FactoryBot.build(:application, confidential: false) }
+
+    # RFC 6749 Section 4.4: "The client credentials grant type MUST only be
+    # used by confidential clients."
+    context "with the client credentials grant" do
+      let(:grant_flow) { Doorkeeper::OAuth::CLIENT_CREDENTIALS }
+
+      it "allows a confidential client" do
+        expect(config.allow_grant_flow_for_client?(grant_flow, confidential_client)).to be(true)
+      end
+
+      it "refuses a public client" do
+        expect(config.allow_grant_flow_for_client?(grant_flow, public_client)).to be(false)
+      end
+
+      it "refuses a missing client" do
+        expect(config.allow_grant_flow_for_client?(grant_flow, nil)).to be(false)
+      end
+
+      it "refuses a client that does not say whether it is confidential" do
+        expect(config.allow_grant_flow_for_client?(grant_flow, Object.new)).to be(false)
+      end
+
+      it "does not hand a public client to the allow_grant_flow_for_client block" do
+        asked = []
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          allow_grant_flow_for_client { |flow, client| asked << [flow, client] }
+        end
+
+        expect(config.allow_grant_flow_for_client?(grant_flow, public_client)).to be(false)
+        expect(asked).to be_empty
+      end
+
+      it "hands a confidential client to the allow_grant_flow_for_client block" do
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          allow_grant_flow_for_client { |_flow, client| client.name == "admin" }
+        end
+
+        expect(config.allow_grant_flow_for_client?(grant_flow, confidential_client)).to be(false)
+
+        confidential_client.name = "admin"
+
+        expect(config.allow_grant_flow_for_client?(grant_flow, confidential_client)).to be(true)
+      end
+
+      context "with allow_client_credentials_grant_for_public_clients" do
+        it "allows a public client" do
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            allow_client_credentials_grant_for_public_clients true
+          end
+
+          expect(config.allow_grant_flow_for_client?(grant_flow, public_client)).to be(true)
+        end
+
+        it "leaves a public client to the allow_grant_flow_for_client block" do
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            allow_client_credentials_grant_for_public_clients true
+            allow_grant_flow_for_client { |_flow, client| client.confidential? }
+          end
+
+          expect(config.allow_grant_flow_for_client?(grant_flow, public_client)).to be(false)
+          expect(config.allow_grant_flow_for_client?(grant_flow, confidential_client)).to be(true)
+        end
+      end
+    end
+
+    it "allows a public client the other grant flows" do
+      flows = [Doorkeeper::OAuth::AUTHORIZATION_CODE, Doorkeeper::OAuth::PASSWORD, Doorkeeper::OAuth::REFRESH_TOKEN]
+
+      expect(flows.map { |flow| config.allow_grant_flow_for_client?(flow, public_client) }).to all(be(true))
+    end
+  end
+
+  describe "revoke_previous_access_token_on_refresh" do
+    it "is true by default" do
+      expect(config.revoke_previous_access_token_on_refresh).to be(true)
+    end
+
+    it "can be disabled" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        revoke_previous_access_token_on_refresh false
+      end
+
+      expect(config.revoke_previous_access_token_on_refresh).to be(false)
+    end
+  end
+
   describe "scopes" do
     it "has default scopes" do
       Doorkeeper.configure do
@@ -322,6 +446,26 @@ RSpec.describe Doorkeeper::Config do
     end
   end
 
+  describe "use_client_id_metadata_documents" do
+    it "accepts the scope cap as a space-separated String" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        use_client_id_metadata_documents scopes: "read write"
+      end
+
+      expect(config.client_id_metadata_document_scopes.to_a).to eq(%w[read write])
+    end
+
+    it "accepts the scope cap as Symbols" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        use_client_id_metadata_documents scopes: %i[read write]
+      end
+
+      expect(config.client_id_metadata_document_scopes.to_a).to eq(%w[read write])
+    end
+  end
+
   describe "use_url_path_for_native_authorization" do
     around(:each) do |example|
       Doorkeeper.configure do
@@ -510,6 +654,85 @@ RSpec.describe Doorkeeper::Config do
       Doorkeeper.configure do
         orm DOORKEEPER_ORM
         client_authentication []
+      end
+    end
+  end
+
+  describe "private_key_jwt server identity" do
+    # The audience of a client assertion is built from the server's own
+    # identity, so with none configured no audience is acceptable and the
+    # method authenticates nobody. That is a deployment mistake worth
+    # surfacing at boot rather than one request at a time.
+    it "logs an error when private_key_jwt is enabled and the server names itself nowhere" do
+      expect(Rails.logger).to receive(:error).with(
+        /private_key_jwt client authentication is enabled, but the server identifies itself nowhere/,
+      )
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        client_authentication %i[client_secret_basic private_key_jwt]
+      end
+    end
+
+    it "stays quiet when an issuer identifies the server" do
+      expect(Rails.logger).not_to receive(:error).with(/identifies itself nowhere/)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        client_authentication %i[client_secret_basic private_key_jwt]
+        issuer "https://as.example.com"
+      end
+    end
+
+    # Doorkeeper is configured from an initializer, which can run before (or
+    # entirely without) a fully booted Rails application: asking it for
+    # default_url_options must not raise on the way to the warning.
+    it "logs the error when there is no Rails application to ask" do
+      allow(::Rails).to receive(:application).and_return(nil)
+      expect(Rails.logger).to receive(:error).with(/identifies itself nowhere/)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        client_authentication %i[client_secret_basic private_key_jwt]
+      end
+    end
+
+    it "logs the error when the Rails application has no routes yet" do
+      allow(::Rails.application).to receive(:routes).and_return(nil)
+      expect(Rails.logger).to receive(:error).with(/identifies itself nowhere/)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        client_authentication %i[client_secret_basic private_key_jwt]
+      end
+    end
+
+    it "stays quiet when Rails' default_url_options identifies the server" do
+      allow(Rails.application.routes).to receive(:default_url_options).and_return(host: "as.example.com")
+      expect(Rails.logger).not_to receive(:error).with(/identifies itself nowhere/)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        client_authentication %i[client_secret_basic private_key_jwt]
+      end
+    end
+
+    it "stays quiet when private_key_jwt is not enabled" do
+      expect(Rails.logger).not_to receive(:error).with(/identifies itself nowhere/)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        client_authentication %i[client_secret_basic]
+      end
+    end
+
+    it "stays quiet for a legacy client_credentials configuration" do
+      allow(Kernel).to receive(:warn)
+      expect(Rails.logger).not_to receive(:error).with(/identifies itself nowhere/)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        client_credentials :from_basic
       end
     end
   end
@@ -863,6 +1086,88 @@ RSpec.describe Doorkeeper::Config do
 
       it "includes 'client_credentials' in token_grant_flows" do
         expect(config.token_grant_flows).to include Doorkeeper::GrantFlow.get("client_credentials")
+      end
+    end
+
+    context "when including a grant flow deprecated by RFC 9700" do
+      it "warns at configuration time when 'implicit' is enabled" do
+        expect(Rails.logger).to receive(:warn).with(/\[DOORKEEPER\] The implicit grant flow is deprecated by RFC 9700/).once
+
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          grant_flows %w[authorization_code implicit]
+        end
+      end
+
+      it "warns at configuration time when 'password' is enabled" do
+        expect(Rails.logger).to receive(:warn).with(/\[DOORKEEPER\] The password grant flow is deprecated by RFC 9700/).once
+
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          grant_flows %w[authorization_code password]
+        end
+      end
+
+      it "warns once per deprecated grant flow when both are enabled" do
+        expect(Rails.logger).to receive(:warn).with(/The implicit grant flow is deprecated/).once
+        expect(Rails.logger).to receive(:warn).with(/The password grant flow is deprecated/).once
+
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          grant_flows %w[implicit password]
+        end
+      end
+
+      it "does not warn for 'authorization_code' and 'client_credentials'" do
+        expect(Rails.logger).not_to receive(:warn).with(/grant flow is deprecated/)
+
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          grant_flows %w[authorization_code client_credentials]
+        end
+      end
+
+      context "when enabled through a registered alias" do
+        around do |example|
+          origin_aliases = Doorkeeper::GrantFlow::Registry.aliases.deep_dup
+          Doorkeeper::GrantFlow.register_alias("legacy_implicit", as: %w[authorization_code implicit])
+          Doorkeeper::GrantFlow.register_alias("legacy_password", as: %w[authorization_code password])
+          example.run
+          Doorkeeper::GrantFlow::Registry.aliases = origin_aliases
+        end
+
+        it "warns when an alias expands to 'implicit'" do
+          expect(Rails.logger).to receive(:warn).with(/The implicit grant flow is deprecated/).once
+          expect(Rails.logger).not_to receive(:warn).with(/The password grant flow is deprecated/)
+
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            grant_flows %w[legacy_implicit]
+          end
+
+          expect(config.authorization_response_flows).to include Doorkeeper::GrantFlow.get("implicit")
+        end
+
+        it "warns when an alias expands to 'password'" do
+          expect(Rails.logger).to receive(:warn).with(/The password grant flow is deprecated/).once
+          expect(Rails.logger).not_to receive(:warn).with(/The implicit grant flow is deprecated/)
+
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            grant_flows %w[legacy_password]
+          end
+
+          expect(config.token_grant_flows).to include Doorkeeper::GrantFlow.get("password")
+        end
+
+        it "warns once per deprecated grant flow when an alias and a direct entry both enable it" do
+          expect(Rails.logger).to receive(:warn).with(/The implicit grant flow is deprecated/).once
+
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            grant_flows %w[legacy_implicit implicit]
+          end
+        end
       end
     end
 
@@ -1346,6 +1651,34 @@ RSpec.describe Doorkeeper::Config do
     end
   end
 
+  describe "configure_secrets_for" do
+    let(:builder) { Doorkeeper::Config::Builder.new(described_class.new) }
+
+    it "only knows application and token secrets" do
+      expect do
+        builder.send(:configure_secrets_for, :grant, using: "::Doorkeeper::SecretStoring::Plain", fallback: nil)
+      end.to raise_error(ArgumentError, "Invalid type grant")
+    end
+  end
+
+  describe "deprecated" do
+    let(:builder) { Doorkeeper::Config::Builder.new(described_class.new) }
+
+    it "warns with the option name alone when no message is given" do
+      expect(Kernel).to receive(:warn).with("[DOORKEEPER] some_option has been deprecated and will soon be removed")
+
+      builder.send(:deprecated, :some_option)
+    end
+
+    it "appends the message when one is given" do
+      expect(Kernel).to receive(:warn).with(
+        "[DOORKEEPER] some_option has been deprecated and will soon be removed\nUse other_option instead",
+      )
+
+      builder.send(:deprecated, :some_option, "Use other_option instead")
+    end
+  end
+
   describe "application_secret_strategy" do
     it "is plain by default" do
       expect(config.application_secret_strategy).to eq(Doorkeeper::SecretStoring::Plain)
@@ -1467,6 +1800,84 @@ RSpec.describe Doorkeeper::Config do
     end
   end
 
+  describe "secret fallback strategy warning" do
+    let(:migration_period) { /\[DOORKEEPER\] hash_\w+_secrets is configured with a fallback strategy/ }
+    let(:plaintext_note) { /is itself a valid credential/ }
+
+    it "warns when token secrets fall back to plain" do
+      expect(Rails.logger).to receive(:warn).with(
+        /hash_token_secrets is configured with a fallback strategy \(Doorkeeper::SecretStoring::Plain\)/,
+      ).once
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        hash_token_secrets fallback: :plain
+      end
+    end
+
+    it "warns when application secrets fall back to plain" do
+      expect(Rails.logger).to receive(:warn).with(
+        /hash_application_secrets is configured with a fallback strategy \(Doorkeeper::SecretStoring::Plain\)/,
+      ).once
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        hash_application_secrets fallback: :plain
+      end
+    end
+
+    it "warns once per configured fallback" do
+      expect(Rails.logger).to receive(:warn).with(migration_period).twice
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        hash_token_secrets fallback: :plain
+        hash_application_secrets fallback: :plain
+      end
+    end
+
+    it "says that the stored value is itself a credential when falling back to plain" do
+      expect(Rails.logger).to receive(:warn).with(plaintext_note).once
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        hash_token_secrets fallback: :plain
+      end
+    end
+
+    # A fallback to another hashing strategy still transforms what it stores,
+    # so the stored value is not a credential on its own - only the reminder to
+    # remove the option applies.
+    it "does not say so for a fallback to another hashing strategy" do
+      expect(Rails.logger).to receive(:warn).with(migration_period).once
+      expect(Rails.logger).not_to receive(:warn).with(plaintext_note)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        hash_application_secrets using: "::Doorkeeper::SecretStoring::BCrypt",
+                                 fallback: "::Doorkeeper::SecretStoring::Sha256Hash"
+      end
+    end
+
+    it "does not warn when hashing is enabled without a fallback" do
+      expect(Rails.logger).not_to receive(:warn).with(migration_period)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        hash_token_secrets
+        hash_application_secrets
+      end
+    end
+
+    it "does not warn when no hashing is configured" do
+      expect(Rails.logger).not_to receive(:warn).with(migration_period)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+      end
+    end
+  end
+
   describe "hash_application_secrets with a custom fallback strategy" do
     before do
       Doorkeeper.configure do
@@ -1555,6 +1966,15 @@ RSpec.describe Doorkeeper::Config do
       end
 
       expect(config.force_pkce?).to be(true)
+    end
+
+    it "enables validate_client_before_resource_owner_authentication" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        validate_client_before_resource_owner_authentication
+      end
+
+      expect(config.validate_client_before_resource_owner_authentication?).to be(true)
     end
 
     it "enables use_polymorphic_resource_owner" do

@@ -26,6 +26,7 @@ Supported features:
 - [Proof Key for Code Exchange by OAuth Public Clients](https://datatracker.ietf.org/doc/html/rfc7636)
 - [OAuth 2.0 Authorization Server Issuer Identification](https://datatracker.ietf.org/doc/html/rfc9207) — opt-in by setting `issuer`; adds the `iss` parameter to authorization redirects returned to the client
 - [Resource Indicators for OAuth 2.0](https://datatracker.ietf.org/doc/html/rfc8707)
+- [OAuth Client ID Metadata Documents](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document) — opt-in by setting `use_client_id_metadata_documents`; a client identifies itself with the https URL of its metadata document instead of registering
 
 ## Table of Contents
 
@@ -41,6 +42,9 @@ Supported features:
 - [Extensions](#extensions)
 - [Database maintenance](#database-maintenance)
 - [Resource Indicators](#resource-indicators)
+- [Refresh Token Scopes](#refresh-token-scopes)
+- [Keeping the Previous Access Token on Refresh](#keeping-the-previous-access-token-on-refresh)
+- [Client ID Metadata Documents](#client-id-metadata-documents)
 - [Custom Grant Flows](#custom-grant-flows)
 - [Custom Client Authentication Methods](#custom-client-authentication-methods)
 - [Example Applications](#example-applications)
@@ -168,6 +172,101 @@ RFC 8707 uses repeated query parameters (`?resource=…&resource=…`) for multi
 ```
 
 A single `resource=…` works as-is.
+
+## Refresh Token Scopes
+
+A client may narrow the access token it gets back from the refresh token grant by sending a `scope` parameter. Per [RFC 6749 §6](https://datatracker.ietf.org/doc/html/rfc6749#section-6) the refresh token itself keeps the scope originally granted by the resource owner: a later refresh that omits `scope` returns to the granted scope, and one that asks for the granted scope again is accepted.
+
+Doorkeeper tracks the granted scope in the `refresh_token_scopes` column of `oauth_access_tokens`. New installs get it from the install migration; existing installs add it with:
+
+```bash
+rails generate doorkeeper:refresh_token_scopes
+rails db:migrate
+```
+
+With the column in place, [token introspection](https://datatracker.ietf.org/doc/html/rfc7662#section-2.2) of a refresh token reports the granted scope rather than the scope of the access token it was issued with, and `reuse_access_token` does not hand a grant of a narrower scope an existing token whose refresh token was granted a wider one.
+
+Without the column, a narrowed refresh narrows the refresh token as well, so the chain can never return to the granted scope (the behavior of Doorkeeper before the column existed), and a `refresh_token_scopes` assigned to an access token is ignored. Rows created before the migration fall back to the scope of their access token, and rotating them stores that scope in the column, so a chain narrowed before the migration stays narrowed: the wider scope it was granted cannot be recovered automatically, and the resource owner has to authorize the client again. The [ORM extensions](#extensions) (Sequel, MongoDB) keep the behavior without the column until they add the field.
+
+## Keeping the Previous Access Token on Refresh
+
+A refresh token is stored on the same `oauth_access_tokens` record as the access token it was issued with, so by default exchanging it revokes both: the previous access token stops working as soon as the old refresh token is revoked (immediately, or on the first use of the new access token when the `previous_refresh_token` column exists). [RFC 6749 §6](https://datatracker.ietf.org/doc/html/rfc6749#section-6) only speaks of revoking the old *refresh* token, and a client that refreshes ahead of expiry, or from several processes, may still have requests in flight with the previous access token.
+
+To revoke only the refresh token and let the previous access token live until it expires, add the `refresh_token_revoked_at` column:
+
+```bash
+rails generate doorkeeper:refresh_token_revoked_at
+rails db:migrate
+```
+
+and opt in from the initializer:
+
+```ruby
+Doorkeeper.configure do
+  use_refresh_token
+  revoke_previous_access_token_on_refresh false
+end
+```
+
+Both are required: the column alone changes nothing, and the option has no effect without the column. No backfill is needed, because a record that is already revoked (`revoked_at`) counts as having its refresh token revoked as well. `AccessToken#refresh_token_revoked?` answers for the refresh token, while `#revoked?` and `#accessible?` keep answering for the access token; [token introspection](https://datatracker.ietf.org/doc/html/rfc7662#section-2.2) reports each of them accordingly, and `reuse_access_token` does not hand out a record whose refresh token is revoked.
+
+Things to keep in mind:
+
+- Revoking a token through the revocation endpoint, `AccessToken#revoke` or `AccessToken.revoke_all_for` still revokes the whole record. Doorkeeper does not link the records of one refresh chain, so revoking the *current* refresh token does not reach a previous access token that was kept alive; it stays usable until it expires. Keep `access_token_expires_in` short when you enable this.
+- Records whose refresh token was revoked this way keep an empty `revoked_at`, so `doorkeeper:db:cleanup:revoked_tokens` does not see them; `doorkeeper:db:cleanup:expired_tokens` removes them once their access token has expired.
+- Refresh tokens revoked this way stay revoked if you set the option back to `true`. Dropping the column, however, forgets them: revoke those records first (`revoked_at`) if you ever remove it.
+- The [ORM extensions](#extensions) (Sequel, MongoDB) ship their own access token mixins and keep revoking both tokens until they add the field.
+
+## Client ID Metadata Documents
+
+Doorkeeper supports [OAuth Client ID Metadata Documents](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document): a client such as an MCP client or an agent identifies itself with the `https://` URL of a JSON document describing it, instead of registering with your server first. Doorkeeper fetches the document, keeps what it says as an application row, and the authorization code flow runs as for a registered client: a public one, or a confidential one where it authenticates with `private_key_jwt`. The specification is still an IETF draft, so the behavior may change with it; Doorkeeper follows draft-03.
+
+### Setup
+
+1. Run the generator to add the `client_id_metadata_materialized_at` column, which tells a row written from a document apart from a registered application (ActiveRecord only). The flow also needs the PKCE columns of `rails generate doorkeeper:pkce`:
+
+```bash
+rails generate doorkeeper:client_id_metadata_documents
+rails db:migrate
+```
+
+2. Enable the option in your initializer, with the scopes such a client may be granted at most. A public client needs `none` among the `client_authentication` methods, which it is by default; a client authenticating with its key needs `private_key_jwt` there (see below):
+
+```ruby
+# config/initializers/doorkeeper.rb
+Doorkeeper.configure do
+  use_client_id_metadata_documents scopes: %w[read]
+
+  # Without this, any https URL can become a client.
+  allow_client_id_metadata_document do |client_id|
+    %w[claude.ai chatgpt.com].include?(URI(client_id).host)
+  end
+end
+```
+
+`scopes` is a hard cap: a document client never gets more, whatever its document asks for. A document without a `scope` field gets all scopes in the cap; one asking only for scopes outside the cap is refused. Always set it, as anyone can publish a document.
+
+Set `issuer` as well: the authorization response to such a client has to carry `iss` (RFC 9207), which Doorkeeper only adds with an issuer, and logs a warning without one.
+
+`allow_client_id_metadata_document` decides which `client_id`s are accepted, before anything is fetched. A client it stops accepting is refused from then on, refresh included. Compare the host, not a prefix: `start_with?("https://claude.ai")` also matches `claude.ai.evil.com`. The `issuer` itself is never accepted; refuse the identifiers of resource servers and other authorization servers you trust here.
+
+The authorization server metadata at `/.well-known/oauth-authorization-server` advertises `client_id_metadata_document_supported` once the option is on. If a CDN caches that endpoint, purge it after turning the option on: ChatGPT falls back to manual registration without a word when its copy lacks the flag.
+
+A client such as ChatGPT authenticates with `private_key_jwt` whenever the server advertises it. Doorkeeper keeps the document's `jwks_uri` on the application when your model has a `jwks_uri` column, the one `private_key_jwt` reads for registered clients as well. No Doorkeeper generator adds it; a client known before gets its `jwks_uri` on the next authorization, when its document is fetched again. Where the server offers `private_key_jwt`, a document declaring it makes a confidential client, whether it lists `none` next to it, as ChatGPT's does, or not: it has to authenticate with its key, and `none` no longer redeems its codes or refresh tokens, or revokes its tokens. Without an https `jwks_uri` such a document is refused, as Doorkeeper verifies assertions against nothing else. Its tokens stay under `public_client_access_token_expires_in`, as anyone can publish a document with keys of their own. Without that column, leave `private_key_jwt` out of `client_authentication`, or the token request of a client like ChatGPT fails with `invalid_client`. A document declaring `private_key_jwt` without `none` needs both, that column and `private_key_jwt` among the `client_authentication` methods, and is refused otherwise.
+
+### Behavior
+
+- A `client_id` is taken for a document URL when it is `https`, has a path other than `/`, is at most 255 characters long and carries no userinfo, fragment or dot segments. Any other `client_id` is looked up as a registered `uid`.
+- The document must name its own URL as `client_id`, list at least one `redirect_uris` entry, and declare a token endpoint auth method your server offers, `none` or `private_key_jwt`: among its `token_endpoint_auth_methods_supported` ([OpenID Connect RP Metadata Choices](https://openid.net/specs/openid-connect-rp-metadata-choices-1_0.html)), where ChatGPT's lists both, or, without that list, as its `token_endpoint_auth_method`. A document with neither property is a public client (`none`): draft-03 rules out RFC 7591's default of `client_secret_basic` here. A document asking for a shared secret, or with both `jwks` and `jwks_uri`, is refused, as is one whose `grant_types` leave out `authorization_code` or whose `response_types` leave out `code` (absent, they default to those). Redirect URIs your server refuses are dropped, the rest kept; a document left with none is refused. `force_ssl_in_redirect_uri` is on everywhere but development, so the loopback redirects of native clients (RFC 8252 Section 7.3) are dropped unless you let them through:
+
+```ruby
+force_ssl_in_redirect_uri { |uri| !%w[127.0.0.1 ::1 localhost].include?(uri.hostname) }
+```
+
+- These clients get authorization codes only, always with S256 PKCE, and `skip_authorization` does not apply, so the user consents on every authorization, also when a confidential one already holds a token. The consent screen shows the document's host before its `client_name`, as the only verified hint of who is asking.
+- A failed fetch aborts the authorization request, also for a client seen before: new authorizations fail until its host answers again, while issued tokens and refresh keep working, as a transient failure must not invalidate them. A changed document updates the client on the next fetch.
+- A registered application whose `uid` is a URL is used as registered and never fetched. Turning the option off refuses the clients written from documents, but access tokens already issued stay valid until they expire.
+- Fetches are bounded (https only, no redirects, a few seconds and kilobytes, no private or special-use addresses). Failed fetches are not cached, so rate limiting of the authorization endpoint is left to the host application. With `validate_client_before_resource_owner_authentication`, documents are fetched and applications created before anyone signs in, so without an allow hook anyone can create them anonymously.
 
 ## Custom Grant Flows
 
@@ -322,6 +421,16 @@ Two things are worth keeping in mind when writing one.
 **The returned credentials are resolved with `by_uid_and_secret`.** A blank secret resolves only a public (non-confidential) client — that is what the built-in `none` method relies on — while a confidential client is resolved only when the secret matches the registered one. A method that establishes the client's identity by some other proof, such as a client certificate or a signed assertion, therefore still has to produce the registered secret for a confidential client.
 
 Enabled methods are advertised in the authorization server metadata, so a registered method appears in `token_endpoint_auth_methods_supported` at `/.well-known/oauth-authorization-server` once `client_authentication` lists it.
+
+A method that authenticates the client with a signed assertion, such as `client_secret_jwt`, also has to tell clients which JWS algorithms it accepts: [RFC 8414 §2](https://datatracker.ietf.org/doc/html/rfc8414#section-2) requires `token_endpoint_auth_signing_alg_values_supported` wherever `private_key_jwt` or `client_secret_jwt` is advertised. Define `auth_signing_alg_values` on the method and Doorkeeper publishes the values of every enabled method there; the built-in `private_key_jwt` declares its own.
+
+```ruby
+def self.auth_signing_alg_values
+  %w[HS256 HS512]
+end
+```
+
+Doorkeeper leaves `none` out of what it publishes there, as the same section says the value MUST NOT be used.
 
 ## Example Applications
 

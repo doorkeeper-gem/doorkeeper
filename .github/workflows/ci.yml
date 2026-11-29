@@ -46,6 +46,14 @@ jobs:
         timeout-minutes: 10
         run: bundle exec rake spec
 
+      - name: Upload coverage to Coveralls
+        uses: coverallsapp/github-action@v2
+        with:
+          file: coverage/.resultset.json
+          format: simplecov
+          flag-name: ruby-${{ matrix.ruby }}-${{ matrix.gemfile }}
+          parallel: true
+
   # The jwt gem is an optional dependency of the private_key_jwt client
   # authentication method, and the matrix above always resolves its newest
   # release. This job pins it to the oldest version the gemspec allows, so the
@@ -98,3 +106,13 @@ jobs:
           ruby-version: "ruby-head"
           bundler-cache: true
       - run: bundle exec rake spec || echo "Ruby edge test is done."
+
+  coveralls_finish:
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Coveralls Finished
+        uses: coverallsapp/github-action@v2
+        with:
+          parallel-finished: true

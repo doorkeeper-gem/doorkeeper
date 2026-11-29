@@ -673,6 +673,8 @@ RSpec.describe Doorkeeper::AuthorizationsController, type: :controller do
   end
 
   describe "GET #new token request with native url and skip_authorization true" do
+    include_context "with oob redirect uris allowed"
+
     before do
       allow(Doorkeeper.config).to receive(:skip_authorization).and_return(proc do
         true
@@ -702,6 +704,8 @@ RSpec.describe Doorkeeper::AuthorizationsController, type: :controller do
   end
 
   describe "GET #new code request with native url and skip_authorization true" do
+    include_context "with oob redirect uris allowed"
+
     before do
       allow(Doorkeeper.config).to receive_messages(grant_flows: %w[authorization_code], skip_authorization: proc do
         true
@@ -734,6 +738,7 @@ RSpec.describe Doorkeeper::AuthorizationsController, type: :controller do
       around(:each) do |example|
         Doorkeeper.configure do
           orm DOORKEEPER_ORM
+          allow_oob_redirect_uris true
           use_url_path_for_native_authorization
         end
 
@@ -832,6 +837,53 @@ RSpec.describe Doorkeeper::AuthorizationsController, type: :controller do
       it "issues the token for the current resource owner" do
         expect(Doorkeeper::AccessToken.first.resource_owner_id).to eq(user.id)
       end
+    end
+  end
+
+  # RFC 8707: an existing token only stands for the same authorization when it
+  # was issued for the same audience, so the pre-authorization skip has to take
+  # the requested resource into account as well.
+  describe "GET #new with skip_authorization false and a resource indicator" do
+    let(:params) do
+      {
+        client_id: client.uid,
+        response_type: "token",
+        redirect_uri: client.redirect_uri,
+        resource: "https://api.example.com/",
+      }
+    end
+
+    before do
+      config_is_set(:resource_indicator_validator, ->(_indicators, _client) { true })
+      client.update_attribute(:confidential, true)
+    end
+
+    def existing_token_bound_to(resource)
+      FactoryBot.create(
+        :access_token,
+        application_id: client.id,
+        resource_owner_id: user.id,
+        resource_owner_type: user.class.name,
+        scopes: "default",
+        resource: resource,
+      )
+    end
+
+    it "skips the authorization when a token for the same resource exists" do
+      existing_token_bound_to("https://api.example.com/")
+
+      get :new, params: params
+
+      expect(response).to be_redirect
+    end
+
+    it "asks for authorization when the existing token is bound to another resource" do
+      existing_token_bound_to("https://other.example.com/")
+
+      get :new, params: params
+
+      expect(response).to be_successful
+      expect(controller).to render_with :new
     end
   end
 
@@ -1065,6 +1117,182 @@ RSpec.describe Doorkeeper::AuthorizationsController, type: :controller do
         expect(Doorkeeper::AccessGrant.count).to eq 0
         expect(Doorkeeper::AccessToken.count).to eq 0
       end
+    end
+  end
+
+  # A record with a script-scheme redirect URI predates the validator's
+  # check, or was written around it. Submitting a form whose action is a
+  # `javascript:` URL evaluates it in the page that owns the form, and the
+  # form_post page is served from this origin, so every path that renders it
+  # has to refuse such a URI first.
+  describe "with a registered redirect URI of a script scheme" do
+    let(:script_uri) { "javascript://example.com/%0aalert(document.cookie)" }
+    let(:params) do
+      {
+        client_id: client.uid,
+        response_type: "token",
+        redirect_uri: script_uri,
+        response_mode: "form_post",
+      }
+    end
+    let(:expected_error) { ERB::Util.html_escape(translated_error_message(:invalid_redirect_uri)) }
+
+    before { client.update_column(:redirect_uri, script_uri) }
+
+    shared_examples "refuses the request" do
+      it "answers invalid_redirect_uri without redirecting" do
+        expect(response).not_to be_redirect
+        expect(response).to have_http_status(:bad_request)
+        expect(response.body).to include(expected_error)
+      end
+
+      it "does not render the form_post page" do
+        expect(response.body).not_to include("redirect_form")
+        expect(response.body).not_to include(script_uri)
+      end
+
+      it "does not issue any token" do
+        expect(Doorkeeper::AccessGrant.count).to eq 0
+        expect(Doorkeeper::AccessToken.count).to eq 0
+      end
+    end
+
+    context "when the resource owner would be asked for consent" do
+      before { get :new, params: params }
+
+      include_examples "refuses the request"
+    end
+
+    context "when the resource owner approves" do
+      # #create answers its errors as JSON, so the description is not HTML-escaped.
+      let(:expected_error) { translated_error_message(:invalid_redirect_uri) }
+
+      before { post :create, params: params }
+
+      include_examples "refuses the request"
+    end
+
+    context "with skip_authorization true" do
+      before do
+        allow(Doorkeeper.config).to receive(:skip_authorization).and_return(proc { true })
+        get :new, params: params
+      end
+
+      include_examples "refuses the request"
+    end
+
+    context "with handle_auth_errors :redirect and a rejected scope" do
+      before do
+        config_is_set(:handle_auth_errors, :redirect)
+        default_scopes_exist :public
+        get :new, params: params.merge(scope: "invalid")
+      end
+
+      include_examples "refuses the request"
+    end
+  end
+
+  describe "GET #new with validate_client_before_resource_owner_authentication" do
+    before do
+      allow(Doorkeeper.config).to receive(:validate_client_before_resource_owner_authentication?).and_return(true)
+    end
+
+    context "when the client is not registered" do
+      it "refuses the request without authenticating the resource owner" do
+        allow(Doorkeeper.config)
+          .to receive(:authenticate_resource_owner)
+          .and_return(->(*) { raise "resource owner authentication must not run" })
+
+        get :new, params: { client_id: "unknown", response_type: "token" }
+
+        expect(response).not_to be_redirect
+        expect(response).to have_http_status(:unauthorized)
+        expect(response.body).to include(ERB::Util.html_escape(translated_error_message(:invalid_client)))
+      end
+
+      it "renders a JSON error in API mode" do
+        allow(Doorkeeper.configuration).to receive(:api_only).and_return(true)
+
+        get :new, params: { client_id: "unknown", response_type: "token" }
+
+        expect(response).to have_http_status(:unauthorized)
+        expect(response_json_body["error"]).to eq("invalid_client")
+      end
+
+      it "raises with handle_auth_errors :raise" do
+        allow(Doorkeeper.configuration).to receive(:handle_auth_errors).and_return(:raise)
+
+        expect do
+          get :new, params: { client_id: "unknown", response_type: "token" }
+        end.to raise_error(Doorkeeper::Errors::InvalidClient)
+      end
+    end
+
+    context "when the request is valid" do
+      # Regression: the pre-authentication check builds a PreAuthorization
+      # without a resource owner. It must not leak into @pre_auth, or a
+      # configured authorize_resource_owner_for_client hook would see a nil
+      # owner and refuse the request with access_denied.
+      it "authorizes with an authorize_resource_owner_for_client hook that requires the owner" do
+        allow(Doorkeeper.configuration)
+          .to receive(:authorize_resource_owner_for_client)
+          .and_return(->(_client, owner) { owner == user })
+
+        get :new, params: {
+          client_id: client.uid,
+          response_type: "token",
+          redirect_uri: client.redirect_uri,
+        }
+
+        expect(response).to have_http_status(:ok)
+        expect(response.body).to include("Authorize")
+      end
+    end
+  end
+
+  describe "GET #new with a host application overriding #validate_client" do
+    # A host app that has to refuse clients on its own terms (an allow-list, a
+    # registry lookup) subclasses the controller and calls +super+ first. It is
+    # given #client_pre_auth so it does not have to build a second
+    # PreAuthorization — and so it never touches #pre_auth, which would
+    # authenticate the resource owner and defeat the point of the option.
+    controller(described_class) do
+      private
+
+      def validate_client
+        super
+        return if performed?
+        return if client_pre_auth.client.application.uid == allowed_client_uid
+
+        head :forbidden
+      end
+    end
+
+    before do
+      allow(Doorkeeper.config).to receive_messages(
+        validate_client_before_resource_owner_authentication?: true,
+        authenticate_resource_owner: ->(*) { raise "resource owner authentication must not run" },
+      )
+      allow(controller).to receive(:allowed_client_uid).and_return(client.uid)
+      routes.draw { get "new" => "doorkeeper/authorizations#new" }
+    end
+
+    it "still refuses an unknown client with Doorkeeper's own error" do
+      get :new, params: { client_id: "unknown", response_type: "token" }
+
+      expect(response).to have_http_status(:unauthorized)
+    end
+
+    it "lets the override refuse a registered client before authentication" do
+      allow(controller).to receive(:allowed_client_uid).and_return("something-else")
+
+      get :new, params: {
+        client_id: client.uid,
+        response_type: "token",
+        redirect_uri: client.redirect_uri,
+      }
+
+      expect(response).to have_http_status(:forbidden)
     end
   end
 
@@ -1436,6 +1664,8 @@ RSpec.describe Doorkeeper::AuthorizationsController, type: :controller do
   end
 
   describe "GET #new with callbacks" do
+    include_context "with oob redirect uris allowed"
+
     after do
       client.update_attribute :redirect_uri, "urn:ietf:wg:oauth:2.0:oob"
       get :new, params: { client_id: client.uid, response_type: "token", redirect_uri: client.redirect_uri }
@@ -1642,6 +1872,245 @@ RSpec.describe Doorkeeper::AuthorizationsController, type: :controller do
 
       it "includes error in body" do
         expect(response_json_body["error"]).to eq("unsupported_grant_type")
+      end
+    end
+  end
+
+  # DELETE /oauth/authorize built its access_denied response straight from the
+  # request parameters: the client, the redirect URI and the response type were
+  # never validated. An unregistered redirect_uri was therefore honoured and the
+  # authenticated user redirected to it, carrying the OAuth `state`.
+  describe "DELETE #destroy client and redirect URI validation" do
+    let(:attacker_uri) { "https://attacker.example.com/cb" }
+
+    shared_examples "a refused deny request" do
+      it "does not redirect the user agent" do
+        expect(response).not_to be_redirect
+      end
+
+      it "does not hand the unvalidated redirect URI back to the caller" do
+        expect(response.body).not_to include("attacker.example.com")
+      end
+    end
+
+    context "without a client_id" do
+      before do
+        delete :destroy, params: {
+          redirect_uri: attacker_uri,
+          response_type: "token",
+          state: "state",
+        }
+      end
+
+      it_behaves_like "a refused deny request"
+
+      it "answers invalid_request" do
+        expect(response).to have_http_status(:bad_request)
+        expect(response.body).to include(
+          translated_invalid_request_error_message(:missing_param, :client_id),
+        )
+      end
+    end
+
+    context "with an unknown client_id" do
+      before do
+        delete :destroy, params: {
+          client_id: "unknown",
+          redirect_uri: attacker_uri,
+          response_type: "token",
+        }
+      end
+
+      it_behaves_like "a refused deny request"
+
+      it "answers invalid_client" do
+        expect(response).to have_http_status(:unauthorized)
+        expect(response.body).to include(translated_error_message(:invalid_client))
+      end
+    end
+
+    context "with a registered client and an unregistered redirect_uri" do
+      before do
+        delete :destroy, params: {
+          client_id: client.uid,
+          redirect_uri: attacker_uri,
+          response_type: "token",
+          state: "state",
+        }
+      end
+
+      it_behaves_like "a refused deny request"
+
+      it "answers invalid_redirect_uri" do
+        expect(response).to have_http_status(:bad_request)
+        expect(response.body).to include(ERB::Util.html_escape(translated_error_message(:invalid_redirect_uri)))
+      end
+    end
+
+    context "with response_mode=form_post and an unregistered redirect_uri" do
+      before do
+        delete :destroy, params: {
+          client_id: client.uid,
+          redirect_uri: attacker_uri,
+          response_type: "token",
+          response_mode: "form_post",
+        }
+      end
+
+      it_behaves_like "a refused deny request"
+
+      it "does not render the auto-submitting form" do
+        expect(response.body).not_to include("access_denied")
+      end
+    end
+
+    context "without a redirect_uri" do
+      before do
+        delete :destroy, params: { client_id: client.uid, response_type: "token" }
+      end
+
+      it "renders invalid_redirect_uri instead of raising URI::InvalidURIError" do
+        expect(response).to have_http_status(:bad_request)
+        expect(response.body).to include(ERB::Util.html_escape(translated_error_message(:invalid_redirect_uri)))
+      end
+    end
+
+    context "when in API mode" do
+      before do
+        allow(Doorkeeper.config).to receive(:api_only).and_return(true)
+
+        delete :destroy, params: {
+          client_id: client.uid,
+          redirect_uri: attacker_uri,
+          response_type: "token",
+          state: "state",
+        }
+      end
+
+      it_behaves_like "a refused deny request"
+
+      it "answers invalid_redirect_uri as JSON" do
+        expect(response).to have_http_status(:bad_request)
+        expect(response_json_body["error"]).to eq("invalid_redirect_uri")
+        expect(response_json_body).not_to have_key("redirect_uri")
+      end
+    end
+
+    context "when handle_auth_errors is :raise" do
+      before do
+        allow(Doorkeeper.config).to receive_messages(raise_on_errors?: true, redirect_on_errors?: false)
+      end
+
+      it "raises instead of redirecting" do
+        expect do
+          delete :destroy, params: {
+            client_id: client.uid,
+            redirect_uri: attacker_uri,
+            response_type: "token",
+          }
+        end.to raise_error(Doorkeeper::Errors::InvalidRedirectUri)
+      end
+    end
+
+    context "when handle_auth_errors is :redirect" do
+      before do
+        allow(Doorkeeper.config).to receive(:redirect_on_errors?).and_return(true)
+
+        delete :destroy, params: {
+          client_id: client.uid,
+          redirect_uri: attacker_uri,
+          response_type: "token",
+        }
+      end
+
+      it_behaves_like "a refused deny request"
+    end
+
+    context "with a registered client and a registered redirect_uri" do
+      before do
+        delete :destroy, params: {
+          client_id: client.uid,
+          redirect_uri: client.redirect_uri,
+          response_type: "token",
+          state: "state",
+        }
+      end
+
+      it "still denies through the client redirect URI" do
+        expect(response).to be_redirect
+        expect(response.location).to match(/^#{client.redirect_uri}/)
+        expect(response.query_params["error"]).to eq("access_denied")
+        expect(response.query_params["state"]).to eq("state")
+      end
+    end
+
+    context "with the authorization code flow enabled" do
+      before do
+        allow(Doorkeeper.config).to receive(:grant_flows).and_return(%w[authorization_code implicit])
+      end
+
+      it "still denies through the client redirect URI" do
+        delete :destroy, params: {
+          client_id: client.uid,
+          redirect_uri: client.redirect_uri,
+          response_type: "code",
+          state: "state",
+        }
+
+        expect(response).to be_redirect
+        expect(response.location).to start_with("#{client.redirect_uri}?")
+        expect(response.location).to include("error=access_denied")
+      end
+
+      it "refuses a deny request for an unregistered redirect_uri" do
+        delete :destroy, params: {
+          client_id: client.uid,
+          redirect_uri: attacker_uri,
+          response_type: "code",
+        }
+
+        expect(response).not_to be_redirect
+      end
+    end
+  end
+
+  # `Doorkeeper::Request.authorization_strategy` resolved an unregistered
+  # response_type through a `constantize` fallback, so the deny path - the only
+  # one that reaches it without validating the response type - turned
+  # `response_type` into any constant under `Doorkeeper::Request`, token
+  # endpoint strategies included.
+  describe "DELETE #destroy response type resolution" do
+    %w[password client_credentials refresh_token authorization_code].each do |response_type|
+      context "with response_type=#{response_type}" do
+        let(:strategy) { "Doorkeeper::Request::#{response_type.camelize}".constantize }
+
+        it "does not resolve the token endpoint strategy" do
+          expect(strategy).not_to receive(:new)
+
+          delete :destroy, params: {
+            client_id: client.uid,
+            redirect_uri: client.redirect_uri,
+            response_type: response_type,
+          }
+
+          expect(response).not_to be_redirect
+          expect(response.body).to include(translated_error_message(:unsupported_grant_type))
+        end
+      end
+    end
+
+    context "with an unknown response_type" do
+      before do
+        delete :destroy, params: {
+          client_id: client.uid,
+          redirect_uri: client.redirect_uri,
+          response_type: "totally_unknown",
+        }
+      end
+
+      it "renders the error page" do
+        expect(response).not_to be_redirect
+        expect(response.body).to include(translated_error_message(:unsupported_grant_type))
       end
     end
   end

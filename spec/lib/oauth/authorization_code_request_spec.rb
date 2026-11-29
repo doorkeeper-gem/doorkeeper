@@ -10,6 +10,7 @@ RSpec.describe Doorkeeper::OAuth::AuthorizationCodeRequest do
   let(:server) do
     double :server,
            access_token_expires_in: 2.days,
+           public_client_access_token_expires_in: nil,
            refresh_token_enabled?: false,
            custom_access_token_expires_in: lambda { |context|
              context.grant_type == Doorkeeper::OAuth::AUTHORIZATION_CODE ? 1234 : nil
@@ -253,6 +254,29 @@ RSpec.describe Doorkeeper::OAuth::AuthorizationCodeRequest do
       expect(issued_token.reload).to be_revoked
     end
 
+    # An application that never ran the `doorkeeper:grant_reuse_revocation`
+    # generator has no `access_token_id` column, so the grant -> token link is
+    # neither written nor read.
+    it "does not record the issued access token when the access_token_id column is not available" do
+      allow(Doorkeeper::AccessGrant).to receive(:access_token_revoked_on_reuse?).and_return(false)
+
+      expect { request.authorize }.to change { Doorkeeper::AccessToken.count }.by(1)
+      expect(grant.reload.access_token_id).to be_nil
+    end
+
+    # The linked token can be gone by the time the code is replayed (a cleanup
+    # rake task, a cascading delete): there is then nothing left to revoke, and
+    # the replay is simply denied.
+    it "denies the replay when the token issued for the code no longer exists" do
+      request.authorize
+      request.access_token.destroy!
+
+      replay = described_class.new(server, grant.reload, client, params)
+      replay.validate
+
+      expect(replay.error).to eq(Doorkeeper::Errors::InvalidGrant)
+    end
+
     it "only denies the request when the access_token_id column is not available" do
       request.authorize
       issued_token = request.access_token
@@ -313,6 +337,8 @@ RSpec.describe Doorkeeper::OAuth::AuthorizationCodeRequest do
   context "when redirect_uri is the native one" do
     let(:redirect_uri) { "urn:ietf:wg:oauth:2.0:oob" }
 
+    before { config_is_set(:allow_oob_redirect_uris, true) }
+
     it "invalidates when redirect_uri of the grant is not native" do
       request.validate
       expect(request.error).to eq(Doorkeeper::Errors::InvalidGrant)
@@ -322,6 +348,13 @@ RSpec.describe Doorkeeper::OAuth::AuthorizationCodeRequest do
       allow(grant).to receive(:redirect_uri) { redirect_uri }
       request.validate
       expect(request.error).to be_nil
+    end
+
+    it "invalidates a native grant when oob redirect URIs are not allowed" do
+      config_is_set(:allow_oob_redirect_uris, false)
+      allow(grant).to receive(:redirect_uri) { redirect_uri }
+      request.validate
+      expect(request.error).to eq(Doorkeeper::Errors::InvalidGrant)
     end
   end
 
@@ -353,6 +386,18 @@ RSpec.describe Doorkeeper::OAuth::AuthorizationCodeRequest do
           expect do
             request.authorize
           end.not_to change { client.reload.access_tokens.count }
+        end
+      end
+
+      context "when the code_verifier matches the stored code_challenge" do
+        before do
+          grant.update!(code_challenge: "a45a9fea-0676-477e-95b1-a40f72ac3cfb", code_challenge_method: "plain")
+          params[:code_verifier] = grant.code_challenge
+        end
+
+        it "issues a token" do
+          expect { request.authorize }.to change { client.reload.access_tokens.count }.by(1)
+          expect(request.error).to be_nil
         end
       end
 
@@ -442,6 +487,39 @@ RSpec.describe Doorkeeper::OAuth::AuthorizationCodeRequest do
         request.validate
 
         expect(request.error).to be_nil
+      end
+
+      # force_pkce without the columns the doorkeeper:pkce generator adds:
+      # there is no stored challenge, so any code_verifier would pass.
+      context "when force_pkce is enabled" do
+        before do
+          allow(Doorkeeper.config).to receive(:force_pkce?).and_return(true)
+          allow(Rails.logger).to receive(:error)
+          params[:code_verifier] = "foobar"
+        end
+
+        it "answers server_error instead of accepting any code_verifier" do
+          request.validate
+
+          expect(request.error).to eq(Doorkeeper::Errors::ServerError)
+        end
+
+        it "does not issue a token" do
+          expect { request.authorize }.not_to(change { Doorkeeper::AccessToken.count })
+        end
+
+        it "logs the generator to run" do
+          expect(Rails.logger).to receive(:error).with(/rails generate doorkeeper:pkce/)
+
+          request.validate
+        end
+
+        it "still answers invalid_request when the code_verifier is missing" do
+          params.delete(:code_verifier)
+          request.validate
+
+          expect(request.error).to eq(Doorkeeper::Errors::InvalidRequest)
+        end
       end
     end
   end

@@ -10,12 +10,15 @@ module Doorkeeper
       def validate!
         validate_client_authentication_conflict
         validate_client_authentication_registered
+        validate_private_key_jwt_identity
         validate_reuse_access_token_value
         validate_token_reuse_limit
         validate_secret_strategies
+        validate_secret_fallback_strategies
         validate_pkce_code_challenge_methods
         validate_custom_metadata
         validate_refresh_token_flow
+        validate_deprecated_grant_flows
         validate_issuer_format
         validate_issuer_metadata_discoverability
         validate_stateless_jwt_tokens
@@ -71,6 +74,33 @@ module Doorkeeper
         )
       end
 
+      # Warn when private_key_jwt client authentication is enabled on a server
+      # that identifies itself nowhere. An assertion's audience is what keeps
+      # it from being replayed at another authorization server, so it is only
+      # ever checked against the configured +issuer+ or Rails'
+      # +default_url_options+ - never against the request's Host header, which
+      # the client controls. With neither configured there is no acceptable
+      # audience and every assertion is refused, so make that loud at boot
+      # rather than leave it to be discovered request by request.
+      def validate_private_key_jwt_identity
+        # The deprecated client_credentials option only maps onto shared-secret
+        # methods, so a configuration using it alone never enables this one.
+        return if instance_variable_defined?(:@client_credentials_methods) &&
+                  !instance_variable_defined?(:@client_authentication)
+        return unless client_authentication.map(&:to_s).include?("private_key_jwt")
+        return if issuer.present?
+
+        url_options = ::Rails.application&.routes&.default_url_options || {}
+        return if url_options[:host].present?
+
+        ::Rails.logger.error(
+          "[DOORKEEPER] private_key_jwt client authentication is enabled, but the server " \
+          "identifies itself nowhere, so no audience is acceptable and every client " \
+          "assertion will be refused. Configure issuer, or " \
+          "Rails.application.routes.default_url_options[:host].",
+        )
+      end
+
       # Determine whether +reuse_access_token+ and a non-restorable
       # +token_secret_strategy+ have both been activated.
       #
@@ -92,6 +122,46 @@ module Doorkeeper
       def validate_secret_strategies
         token_secret_strategy.validate_for(:token)
         application_secret_strategy.validate_for(:application)
+      end
+
+      # Warn for as long as a secret fallback strategy is configured. The
+      # fallback exists so that values written before hashing was enabled stay
+      # valid while they migrate, which makes it a setting for the migration
+      # period rather than a permanent one - but nothing expires it, and an
+      # installation that finished migrating long ago keeps it silently.
+      #
+      # A +:plain+ fallback is worth saying more about: it looks a value up by
+      # the value exactly as given, so while it is configured whatever the
+      # credential column holds is itself a valid credential. Against anyone
+      # who can read the column - a dump, a read-only injection, a logged query
+      # - the hashing protects nothing until the fallback is removed. A
+      # fallback to another hashing strategy does not have that property, since
+      # its stored values are still transformed, so it only gets the first part
+      # of the warning.
+      #
+      # The warning is unconditional rather than raised only while unhashed
+      # rows remain: answering that question means querying the credential
+      # tables at boot, and the setting itself is what needs surfacing.
+      def validate_secret_fallback_strategies
+        {
+          token: token_secret_fallback_strategy,
+          application: application_secret_fallback_strategy,
+        }.each do |type, strategy|
+          next if strategy.nil?
+
+          message =
+            "[DOORKEEPER] hash_#{type}_secrets is configured with a fallback strategy " \
+            "(#{strategy}), which is intended for the migration period only. Remove the " \
+            "fallback: option once every row has been migrated to the hashed format."
+
+          if strategy <= Doorkeeper::SecretStoring::Plain
+            message += " While it is configured, a value stored in the #{type} credential " \
+                       "column is itself a valid credential, so that column needs to be " \
+                       "protected as carefully as a plaintext credential."
+          end
+
+          ::Rails.logger.warn(message)
+        end
       end
 
       def validate_token_reuse_limit
@@ -156,6 +226,27 @@ module Doorkeeper
           "Configure use_refresh_token to issue refresh tokens (the refresh_token " \
           "grant flow is then enabled automatically).",
         )
+      end
+
+      # Grant flows deprecated by RFC 9700 (OAuth 2.0 Security Best Current
+      # Practice, BCP 240) and removed from OAuth 2.1: the implicit grant
+      # (RFC 9700 §2.1.2) and the resource owner password credentials grant
+      # (RFC 9700 §2.4). Warn at boot when one of them is enabled so that
+      # applications relying on them notice ahead of the removal.
+      DEPRECATED_GRANT_FLOWS = %w[implicit password].freeze
+
+      def validate_deprecated_grant_flows
+        enabled = calculate_grant_flows.map(&:to_s)
+
+        DEPRECATED_GRANT_FLOWS.each do |flow|
+          next unless enabled.include?(flow)
+
+          ::Rails.logger.warn(
+            "[DOORKEEPER] The #{flow} grant flow is deprecated by RFC 9700 (OAuth 2.0 " \
+            "Security Best Current Practice) and removed from OAuth 2.1. It is enabled " \
+            "via grant_flows and may be removed in a future Doorkeeper release.",
+          )
+        end
       end
 
       # Warn when a configured issuer is not RFC-compliant. RFC 8414 (the
