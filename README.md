@@ -26,6 +26,7 @@ Supported features:
 - [Proof Key for Code Exchange by OAuth Public Clients](https://datatracker.ietf.org/doc/html/rfc7636)
 - [OAuth 2.0 Authorization Server Issuer Identification](https://datatracker.ietf.org/doc/html/rfc9207) — opt-in by setting `issuer`; adds the `iss` parameter to authorization redirects returned to the client
 - [Resource Indicators for OAuth 2.0](https://datatracker.ietf.org/doc/html/rfc8707)
+- [Pushed Authorization Requests](https://datatracker.ietf.org/doc/html/rfc9126) — opt-in with `use_pushed_authorization_requests` (see the initializer)
 - [OAuth Client ID Metadata Documents](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document) — opt-in by setting `use_client_id_metadata_documents`; a client identifies itself with the https URL of its metadata document instead of registering
 
 ## Table of Contents

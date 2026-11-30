@@ -4,6 +4,7 @@ module Doorkeeper
   autoload :AccessGrant, "doorkeeper/orm/active_record/access_grant"
   autoload :AccessToken, "doorkeeper/orm/active_record/access_token"
   autoload :Application, "doorkeeper/orm/active_record/application"
+  autoload :PushedAuthorizationRequest, "doorkeeper/orm/active_record/pushed_authorization_request"
   autoload :RedirectUriValidator, "doorkeeper/orm/active_record/redirect_uri_validator"
 
   module Models
@@ -26,6 +27,7 @@ module Doorkeeper
         autoload :AccessGrant, "doorkeeper/orm/active_record/mixins/access_grant"
         autoload :AccessToken, "doorkeeper/orm/active_record/mixins/access_token"
         autoload :Application, "doorkeeper/orm/active_record/mixins/application"
+        autoload :PushedAuthorizationRequest, "doorkeeper/orm/active_record/mixins/pushed_authorization_request"
         autoload :SecretStorable, "doorkeeper/orm/active_record/mixins/secret_storable"
       end
 

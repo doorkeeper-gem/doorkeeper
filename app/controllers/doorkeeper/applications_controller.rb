@@ -97,8 +97,9 @@ module Doorkeeper
     end
 
     def application_params
-      params.require(:doorkeeper_application)
-        .permit(:name, :redirect_uri, :scopes, :confidential)
+      permitted = %i[name redirect_uri scopes confidential]
+      permitted << :require_pushed_authorization_requests if Doorkeeper.config.pushed_authorization_requests_per_client?
+      params.require(:doorkeeper_application).permit(*permitted)
     end
 
     def i18n_scope(action)

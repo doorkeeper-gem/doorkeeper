@@ -186,6 +186,14 @@ module Doorkeeper::Orm::ActiveRecord::Mixins
       end
     end
 
+    # RFC 9126 §6: whether the client may only start an authorization through
+    # a pushed authorization request. False without the column the
+    # doorkeeper:pushed_authorization_requests generator adds. Override it to
+    # decide from something else.
+    def require_pushed_authorization_requests?
+      has_attribute?(:require_pushed_authorization_requests) && self[:require_pushed_authorization_requests] == true
+    end
+
     module ClassMethods
       # Returns Applications associated with active (not revoked) Access Tokens
       # that are owned by the specific Resource Owner.

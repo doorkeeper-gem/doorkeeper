@@ -44,9 +44,9 @@ feature "Client ID Metadata Documents" do
   end
 
   # What a token request authenticating with private_key_jwt carries, signed with the client's key.
-  def client_assertion
+  def client_assertion(aud: "http://www.example.com/oauth/token")
     { client_assertion_type: Doorkeeper::OAuth::ClientAuthentication::PrivateKeyJwt::CLIENT_ASSERTION_TYPE,
-      client_assertion: JWT.encode({ iss: client_id, sub: client_id, aud: "http://www.example.com/oauth/token",
+      client_assertion: JWT.encode({ iss: client_id, sub: client_id, aud: aud,
                                      exp: 1.minute.from_now.to_i, jti: SecureRandom.hex(8), }, rsa_key, "RS256", { kid: "k" }), }
   end
 
@@ -581,5 +581,75 @@ feature "Client ID Metadata Documents" do
 
     i_should_see_translated_error_message :invalid_client
     expect(a_request(:get, client_id)).not_to have_been_made
+  end
+
+  context "with pushed authorization requests (RFC 9126)" do
+    background do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        use_client_id_metadata_documents
+        use_pushed_authorization_requests required: true
+        default_scopes :public
+      end
+      Rails.application.reload_routes!
+      config_is_set(:authenticate_resource_owner) { User.first || redirect_to("/sign_in") }
+    end
+
+    after do
+      Doorkeeper.configure { orm DOORKEEPER_ORM }
+      Rails.application.reload_routes!
+    end
+
+    def push(**params)
+      challenge = Base64.urlsafe_encode64(Digest::SHA256.digest(code_verifier), padding: false)
+      page.driver.post "/oauth/par", { client_id: client_id, response_type: "code", redirect_uri: redirect_uri,
+                                       code_challenge: challenge, code_challenge_method: "S256", **params, }
+      JSON.parse(page.body)
+    end
+
+    scenario "a client pushes as its first request, before its document was ever fetched" do
+      expect(Doorkeeper::Application.find_by(uid: client_id)).to be_nil
+
+      request_uri = push.fetch("request_uri")
+      visit "/oauth/authorize?#{{ client_id: client_id, request_uri: request_uri }.to_query}"
+      i_should_see "client.example.com: Example MCP"
+      click_on "Authorize"
+
+      expect(Rack::Utils.parse_query(URI.parse(current_url).query)).to include("code")
+    end
+
+    scenario "a confidential one authenticates with the private_key_jwt its document declares" do
+      serve_keys
+      confidential = document.merge(token_endpoint_auth_method: "private_key_jwt", jwks_uri: jwks_uri)
+      stub_request(:get, client_id).to_return(status: 200, body: confidential.to_json)
+      config_is_set(:client_authentication, %i[private_key_jwt none])
+
+      expect(push).to include("error" => "invalid_client")
+
+      # RFC 9126 §2: the issuer, the token endpoint URL and the PAR endpoint URL are all audiences.
+      %w[http://www.example.com http://www.example.com/oauth/token http://www.example.com/oauth/par].each do |aud|
+        expect(push(**client_assertion(aud: aud))).to include("request_uri"), "aud #{aud} refused"
+      end
+      expect(push(**client_assertion(aud: "http://www.example.com/oauth/introspect"))).to include("error" => "invalid_client")
+    end
+
+    scenario "a request_uri is not taken for a client_id a loose collation equates with its client's (draft-03, Client Identifier URL)" do
+      request_uri = push.fetch("request_uri")
+      allow(Doorkeeper::Application).to receive(:by_uid) do |uid|
+        Doorkeeper::Application.all.find { |application| application.uid.casecmp?(uid.to_s.strip) }
+      end
+
+      visit "/oauth/authorize?#{{ client_id: client_id.sub("oauth", "OAuth"), request_uri: request_uri }.to_query}"
+
+      i_should_see I18n.t("doorkeeper.errors.messages.invalid_request_uri")
+      expect(Doorkeeper::AccessGrant.count).to eq(0)
+    end
+
+    scenario "a client whose document is refused is not authenticated" do
+      stub_request(:get, client_id).to_return(status: 404)
+
+      expect(push).to include("error" => "invalid_client")
+      expect(Doorkeeper::Application.find_by(uid: client_id)).to be_nil
+    end
   end
 end

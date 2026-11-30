@@ -29,6 +29,29 @@ RSpec.describe "doorkeeper rake tasks" do
       expect(Doorkeeper::AccessGrant.exists?(expired_grant.id)).to be(false)
     end
 
+    it "removes expired pushed authorization requests once PAR is enabled" do
+      config_is_set(:use_pushed_authorization_requests, true)
+      application = FactoryBot.create(:application)
+      expired = Doorkeeper::PushedAuthorizationRequest.push!(application, { response_type: "code" }, 60)
+      expired.update_column(:expires_at, 1.second.ago)
+      pending = Doorkeeper::PushedAuthorizationRequest.push!(application, { response_type: "code" }, 60)
+
+      task = Rake::Task["doorkeeper:db:cleanup:expired_pushed_authorization_requests"]
+      task.reenable
+      task.invoke
+
+      expect(Doorkeeper::PushedAuthorizationRequest.exists?(expired.id)).to be(false)
+      expect(Doorkeeper::PushedAuthorizationRequest.exists?(pending.id)).to be(true)
+    end
+
+    it "does not touch the pushed authorization requests while PAR is disabled" do
+      expect(Doorkeeper::PushedAuthorizationRequest).not_to receive(:delete_expired)
+
+      task = Rake::Task["doorkeeper:db:cleanup:expired_pushed_authorization_requests"]
+      task.reenable
+      task.invoke
+    end
+
     it "keeps expired tokens that carry a refresh token" do
       refreshable_token = FactoryBot.create(
         :access_token,

@@ -194,6 +194,27 @@ module Doorkeeper
         @config.instance_variable_set(:@client_id_metadata_document_scopes, scopes)
       end
 
+      # Accept Pushed Authorization Requests (RFC 9126): clients POST the
+      # authorization request parameters to the PAR endpoint and send the
+      # user-agent to the authorization endpoint with the returned
+      # +request_uri+ only. +expires_in+ is the lifetime in seconds of a
+      # pushed request, a positive Integer (RFC 9126 §2.2). It has to cover
+      # sign in and consent, as the request is used up only when the resource
+      # owner answers it. +required+ makes the authorization endpoint refuse
+      # requests that were not pushed, from every client; a single client can
+      # be required to push through its +require_pushed_authorization_requests+
+      # column. Needs the table added by
+      # `rails generate doorkeeper:pushed_authorization_requests`.
+      def use_pushed_authorization_requests(expires_in: 300, required: false)
+        unless expires_in.is_a?(Integer) && expires_in.positive?
+          raise ArgumentError, "use_pushed_authorization_requests expires_in must be a positive Integer"
+        end
+
+        @config.instance_variable_set(:@use_pushed_authorization_requests, true)
+        @config.instance_variable_set(:@pushed_authorization_request_expires_in, expires_in)
+        @config.instance_variable_set(:@require_pushed_authorization_requests, required)
+      end
+
       # Validate the authorization request's client_id and redirect_uri before
       # authenticating the resource owner, so users are not sent through login
       # for a request that can only fail (disabled by default)
@@ -566,6 +587,9 @@ module Doorkeeper
     option :application_class,
            default: "Doorkeeper::Application"
 
+    option :pushed_authorization_request_class,
+           default: "Doorkeeper::PushedAuthorizationRequest"
+
     # Allows setting a hash of custom data merged into the OAuth 2.0
     # Authorization Server Metadata response (RFC 8414).
     option :custom_metadata, default: {}
@@ -611,6 +635,7 @@ module Doorkeeper
 
     attr_reader :reuse_access_token,
                 :client_id_metadata_document_scopes,
+                :pushed_authorization_request_expires_in,
                 :enable_multiple_database_roles,
                 :token_secret_fallback_strategy,
                 :application_secret_fallback_strategy
@@ -620,6 +645,7 @@ module Doorkeeper
         application_model
         access_token_model
         access_grant_model
+        pushed_authorization_request_model
       ].each do |var|
         remove_instance_variable("@#{var}") if instance_variable_defined?("@#{var}")
       end
@@ -647,6 +673,14 @@ module Doorkeeper
     #
     def application_model
       @application_model ||= application_class.constantize
+    end
+
+    # Doorkeeper Pushed Authorization Request model class (RFC 9126).
+    #
+    # @return [ActiveRecord::Base]
+    #
+    def pushed_authorization_request_model
+      @pushed_authorization_request_model ||= pushed_authorization_request_class.constantize
     end
 
     def api_only
@@ -690,6 +724,21 @@ module Doorkeeper
 
     def use_client_id_metadata_documents?
       option_set? :use_client_id_metadata_documents
+    end
+
+    def use_pushed_authorization_requests?
+      option_set? :use_pushed_authorization_requests
+    end
+
+    def require_pushed_authorization_requests?
+      use_pushed_authorization_requests? && option_set?(:require_pushed_authorization_requests)
+    end
+
+    # RFC 9126 §6: whether a client can be required to use PAR, through the
+    # column the doorkeeper:pushed_authorization_requests generator adds.
+    def pushed_authorization_requests_per_client?
+      use_pushed_authorization_requests? &&
+        Array(application_model.try(:column_names)).include?("require_pushed_authorization_requests")
     end
 
     def validate_client_before_resource_owner_authentication?

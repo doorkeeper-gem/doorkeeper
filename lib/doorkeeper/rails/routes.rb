@@ -37,6 +37,7 @@ module Doorkeeper
           map_route(:tokens, :token_routes)
           map_route(:tokens, :revoke_routes)
           map_route(:tokens, :introspect_routes) if introspection_routes?
+          map_route(:pushed_authorization_requests, :pushed_authorization_request_routes) if pushed_authorization_routes?
           map_route(:applications, :application_routes)
           map_route(:authorized_applications, :authorized_applications_routes)
           map_route(:token_info, :token_info_routes)
@@ -77,6 +78,12 @@ module Doorkeeper
         routes.post "revoke", controller: mapping[:controllers], action: :revoke
       end
 
+      def pushed_authorization_request_routes(mapping)
+        routes.post "par", controller: mapping[:controllers], action: :create
+        # RFC 9126 §2.3: other methods are answered with 405.
+        routes.match "par", via: :all, to: ->(_env) { [405, { "Allow" => "POST" }, []] }
+      end
+
       def introspect_routes(mapping)
         routes.post "introspect", controller: mapping[:controllers], action: :introspect
       end
@@ -109,6 +116,10 @@ module Doorkeeper
 
       def allow_oob_redirect_uris?
         Doorkeeper.configuration.allow_oob_redirect_uris
+      end
+
+      def pushed_authorization_routes?
+        Doorkeeper.configured? && Doorkeeper.config.use_pushed_authorization_requests?
       end
 
       def introspection_routes?

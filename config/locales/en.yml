@@ -4,6 +4,7 @@ en:
       doorkeeper/application:
         name: 'Name'
         redirect_uri: 'Redirect URI'
+        require_pushed_authorization_requests: 'Require pushed authorization requests'
     errors:
       models:
         doorkeeper/application:
@@ -35,6 +36,7 @@ en:
         redirect_uri: 'Use one line per URI'
         blank_redirect_uri: "Leave it blank if you configured your provider to use Client Credentials, Resource Owner Password Credentials or any other grant type that doesn't require a redirect URI."
         scopes: 'Separate scopes with spaces. Leave blank to use the default scopes.'
+        require_pushed_authorization_requests: 'The application may only start an authorization through a pushed authorization request (RFC 9126).'
       edit:
         title: 'Edit application'
       index:
@@ -56,6 +58,7 @@ en:
         secret_hashed: 'Secret hashed'
         scopes: 'Scopes:'
         confidential: 'Confidential:'
+        require_pushed_authorization_requests: 'Requires pushed authorization requests:'
         callback_urls: 'Callback URLs:'
         actions: 'Actions'
         not_defined: 'Not defined'
@@ -100,6 +103,8 @@ en:
           invalid_code_challenge: 'Code challenge is required.'
           multiple_client_auth_methods: 'The request utilizes more than one mechanism for authenticating the client.'
           multiple_access_token_methods: 'The request uses more than one method for including an access token.'
+          request_uri_not_allowed: 'The request_uri parameter must not be sent to the pushed authorization request endpoint.'
+          pushed_request_required: 'The authorization request must be pushed to the pushed authorization request endpoint.'
         invalid_redirect_uri: "The requested redirect URI is malformed or doesn't match the client redirect URI."
         unauthorized_client: 'The client is not authorized to perform this request using this method.'
         access_denied: 'The resource owner or authorization server denied the request.'
@@ -110,6 +115,7 @@ en:
           other: 'The code_challenge_method must be one of %{challenge_methods}.'
         server_error: 'The authorization server encountered an unexpected condition which prevented it from fulfilling the request.'
         temporarily_unavailable: 'The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server.'
+        invalid_request_uri: 'The request_uri is unknown, expired, already used, or was issued to another client.'
         invalid_target: 'The requested resource is invalid, missing, unknown, or malformed.'
 
         # Configuration error messages

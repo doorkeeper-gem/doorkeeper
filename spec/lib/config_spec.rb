@@ -446,6 +446,43 @@ RSpec.describe Doorkeeper::Config do
     end
   end
 
+  describe "use_pushed_authorization_requests" do
+    it "is disabled by default" do
+      expect(Doorkeeper.config.use_pushed_authorization_requests?).to be(false)
+      expect(Doorkeeper.config.require_pushed_authorization_requests?).to be(false)
+    end
+
+    it "defaults to a 300 second lifetime" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        use_pushed_authorization_requests
+      end
+
+      expect(Doorkeeper.config.pushed_authorization_request_expires_in).to eq(300)
+    end
+
+    it "lets clients be required to push once enabled and the column is there" do
+      expect(Doorkeeper.config.pushed_authorization_requests_per_client?).to be(false)
+
+      config_is_set(:use_pushed_authorization_requests, true)
+      expect(Doorkeeper.config.pushed_authorization_requests_per_client?).to be(true)
+
+      allow(Doorkeeper.config.application_model).to receive(:column_names).and_return(%w[id uid])
+      expect(Doorkeeper.config.pushed_authorization_requests_per_client?).to be(false)
+    end
+
+    it "requires a positive Integer lifetime (RFC 9126 §2.2)" do
+      [0, -1, 1.5, "60", nil].each do |value|
+        expect do
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            use_pushed_authorization_requests expires_in: value
+          end
+        end.to raise_error(ArgumentError)
+      end
+    end
+  end
+
   describe "use_client_id_metadata_documents" do
     it "accepts the scope cap as a space-separated String" do
       Doorkeeper.configure do
@@ -1497,6 +1534,23 @@ RSpec.describe Doorkeeper::Config do
 
         expect(config.access_grant_class).to eq("FakeCustomModel")
         expect(config.access_grant_model).to be(FakeCustomModel)
+      end
+    end
+
+    describe "pushed_authorization_request_class" do
+      it "uses default doorkeeper value" do
+        expect(config.pushed_authorization_request_class).to eq("Doorkeeper::PushedAuthorizationRequest")
+        expect(config.pushed_authorization_request_model).to be(Doorkeeper::PushedAuthorizationRequest)
+      end
+
+      it "can change the value" do
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          pushed_authorization_request_class "FakeCustomModel"
+        end
+
+        expect(config.pushed_authorization_request_class).to eq("FakeCustomModel")
+        expect(config.pushed_authorization_request_model).to be(FakeCustomModel)
       end
     end
 
