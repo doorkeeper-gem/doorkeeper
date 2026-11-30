@@ -8,6 +8,7 @@ User-visible changes worth mentioning.
 ## main
 
 - [#PR ID] Description of the change.
+- [#PR ID] Fix: with refresh tokens revoked on use, the refresh_token grant now locks the presented token as it does otherwise, so a revocation of that refresh token (RFC 7009) landing during the exchange is no longer followed by a newly issued token. Exchanges repeated during the transition period still succeed, one after another.
 
 ## 6.0.0.rc4
 
