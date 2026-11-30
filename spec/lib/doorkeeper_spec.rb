@@ -89,6 +89,12 @@ RSpec.describe Doorkeeper do
       expect(filter_params).to include(
         a_kind_of(Regexp).and(match("authentication_token")),
       )
+      expect(filter_params).to include(
+        a_kind_of(Regexp).and(match("client_assertion")),
+      )
+      expect(filter_params).to include(
+        a_kind_of(Regexp).and(match("request_uri")),
+      )
     end
 
     it "includes code parameter when authorization_code flow is enabled" do

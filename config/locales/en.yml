@@ -105,6 +105,7 @@ en:
           multiple_access_token_methods: 'The request uses more than one method for including an access token.'
           request_uri_not_allowed: 'The request_uri parameter must not be sent to the pushed authorization request endpoint.'
           pushed_request_required: 'The authorization request must be pushed to the pushed authorization request endpoint.'
+          request_too_large: 'The pushed authorization request exceeds the maximum allowed size.'
         invalid_redirect_uri: "The requested redirect URI is malformed or doesn't match the client redirect URI."
         unauthorized_client: 'The client is not authorized to perform this request using this method.'
         access_denied: 'The resource owner or authorization server denied the request.'

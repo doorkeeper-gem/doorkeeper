@@ -70,12 +70,20 @@ module Doorkeeper
       end
     end
 
-    # The client's own requirement (RFC 9126 §6) is asked of the application
-    # model, so a custom one can answer it; one that does not know about it
-    # requires nothing.
+    # The client's own requirement (RFC 9126 section 6) is asked of the
+    # application model, so a custom one can answer it; one that does not know
+    # about it requires nothing. A URL client is discovered here because its
+    # metadata can itself require PAR, including on its first authorization.
     def pushed_request_required?
-      Doorkeeper.config.require_pushed_authorization_requests? ||
-        !!Doorkeeper.config.application_model.by_uid(params[:client_id]).try(:require_pushed_authorization_requests?)
+      return true if Doorkeeper.config.require_pushed_authorization_requests?
+
+      client_id = params[:client_id]
+      application = if OAuth::ClientIdMetadataDocument.url?(client_id)
+                      OAuth::ClientIdMetadataDocument.application(client_id)
+                    else
+                      Doorkeeper.config.application_model.by_uid(client_id)
+                    end
+      !!application.try(:require_pushed_authorization_requests?)
     end
 
     def server_error_response
@@ -172,7 +180,25 @@ module Doorkeeper
     # owner-dependent validations (authorize_resource_owner_for_client) and the
     # views need the one built with current_resource_owner.
     def client_pre_auth
-      @client_pre_auth ||= OAuth::PreAuthorization.new(Doorkeeper.configuration, pre_auth_params)
+      @client_pre_auth ||= build_pre_authorization
+    end
+
+    def build_pre_authorization(resource_owner = nil)
+      pre_authorization = OAuth::PreAuthorization.new(
+        Doorkeeper.configuration,
+        pre_auth_params,
+        resource_owner,
+      )
+      pre_authorization.preload_client(preloaded_pushed_client) if @pushed_request
+      pre_authorization
+    end
+
+    # A pushed request was resolved on the primary; carry that client through
+    # both pre-authorization passes so replica lag cannot invalidate it again.
+    def preloaded_pushed_client
+      @preloaded_pushed_client ||= Doorkeeper.config.application_model.with_primary_role do
+        OAuth::Client.find(params[:client_id])
+      end
     end
 
     # Never for a client known only from its metadata document, confidential or not: anyone can publish one.
@@ -224,11 +250,7 @@ module Doorkeeper
     end
 
     def pre_auth
-      @pre_auth ||= OAuth::PreAuthorization.new(
-        Doorkeeper.configuration,
-        pre_auth_params,
-        current_resource_owner,
-      )
+      @pre_auth ||= build_pre_authorization(current_resource_owner)
     end
 
     def authorization

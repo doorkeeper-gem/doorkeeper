@@ -67,6 +67,7 @@ ActiveRecord::Schema.define(version: 20261130000000) do
     t.text "jwks"
     t.string "jwks_uri"
     t.datetime "client_id_metadata_materialized_at"
+    t.boolean "client_id_metadata_require_pushed_authorization_requests", default: false, null: false
     t.boolean "require_pushed_authorization_requests", default: false, null: false
     t.index ["owner_id", "owner_type"], name: "index_oauth_applications_on_owner_id_and_owner_type"
     t.index ["uid"], name: "index_oauth_applications_on_uid", unique: true

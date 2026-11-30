@@ -452,13 +452,14 @@ RSpec.describe Doorkeeper::Config do
       expect(Doorkeeper.config.require_pushed_authorization_requests?).to be(false)
     end
 
-    it "defaults to a 300 second lifetime" do
+    it "defaults to a 300 second lifetime and 10 KiB request limit" do
       Doorkeeper.configure do
         orm DOORKEEPER_ORM
         use_pushed_authorization_requests
       end
 
       expect(Doorkeeper.config.pushed_authorization_request_expires_in).to eq(300)
+      expect(Doorkeeper.config.pushed_authorization_request_maximum_size).to eq(10 * 1024)
     end
 
     it "lets clients be required to push once enabled and the column is there" do
@@ -477,6 +478,28 @@ RSpec.describe Doorkeeper::Config do
           Doorkeeper.configure do
             orm DOORKEEPER_ORM
             use_pushed_authorization_requests expires_in: value
+          end
+        end.to raise_error(ArgumentError)
+      end
+    end
+
+    it "requires a positive Integer request limit" do
+      [0, -1, 1.5, "10240", nil].each do |value|
+        expect do
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            use_pushed_authorization_requests maximum_request_size: value
+          end
+        end.to raise_error(ArgumentError)
+      end
+    end
+
+    it "requires a Boolean server policy" do
+      [nil, 0, "false"].each do |value|
+        expect do
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            use_pushed_authorization_requests required: value
           end
         end.to raise_error(ArgumentError)
       end

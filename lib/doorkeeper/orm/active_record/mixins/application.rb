@@ -187,11 +187,16 @@ module Doorkeeper::Orm::ActiveRecord::Mixins
     end
 
     # RFC 9126 §6: whether the client may only start an authorization through
-    # a pushed authorization request. False without the column the
-    # doorkeeper:pushed_authorization_requests generator adds. Override it to
-    # decide from something else.
+    # a pushed authorization request. Locally administered policy and policy
+    # fetched from a Client ID Metadata Document are independent; either one
+    # requires PAR. False without the columns the generators add. Override it
+    # to decide from something else.
     def require_pushed_authorization_requests?
-      has_attribute?(:require_pushed_authorization_requests) && self[:require_pushed_authorization_requests] == true
+      locally_required = has_attribute?(:require_pushed_authorization_requests) &&
+                         self[:require_pushed_authorization_requests] == true
+      metadata_required = has_attribute?(:client_id_metadata_require_pushed_authorization_requests) &&
+                          self[:client_id_metadata_require_pushed_authorization_requests] == true
+      locally_required || metadata_required
     end
 
     module ClassMethods

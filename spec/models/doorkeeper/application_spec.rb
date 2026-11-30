@@ -962,16 +962,31 @@ RSpec.describe Doorkeeper::Application do
   end
 
   describe "#require_pushed_authorization_requests?" do
-    it "reads the column (RFC 9126 §6)" do
+    it "requires PAR for either the local or Client ID Metadata Document policy (RFC 9126 §6)" do
       expect(FactoryBot.create(:application)).not_to be_require_pushed_authorization_requests
       expect(FactoryBot.create(:application, require_pushed_authorization_requests: true))
         .to be_require_pushed_authorization_requests
+      expect(FactoryBot.create(:application, client_id_metadata_require_pushed_authorization_requests: true))
+        .to be_require_pushed_authorization_requests
+      expect(
+        FactoryBot.create(
+          :application,
+          require_pushed_authorization_requests: true,
+          client_id_metadata_require_pushed_authorization_requests: false,
+        ),
+      ).to be_require_pushed_authorization_requests
     end
 
-    it "is false without the column" do
-      app = FactoryBot.create(:application, require_pushed_authorization_requests: true)
+    it "is false without either column" do
+      app = FactoryBot.create(
+        :application,
+        require_pushed_authorization_requests: true,
+        client_id_metadata_require_pushed_authorization_requests: true,
+      )
       allow(app).to receive(:has_attribute?).and_call_original
       allow(app).to receive(:has_attribute?).with(:require_pushed_authorization_requests).and_return(false)
+      allow(app).to receive(:has_attribute?)
+        .with(:client_id_metadata_require_pushed_authorization_requests).and_return(false)
 
       expect(app).not_to be_require_pushed_authorization_requests
     end

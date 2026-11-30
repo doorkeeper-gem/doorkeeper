@@ -200,18 +200,24 @@ module Doorkeeper
       # +request_uri+ only. +expires_in+ is the lifetime in seconds of a
       # pushed request, a positive Integer (RFC 9126 §2.2). It has to cover
       # sign in and consent, as the request is used up only when the resource
-      # owner answers it. +required+ makes the authorization endpoint refuse
-      # requests that were not pushed, from every client; a single client can
-      # be required to push through its +require_pushed_authorization_requests+
-      # column. Needs the table added by
-      # `rails generate doorkeeper:pushed_authorization_requests`.
-      def use_pushed_authorization_requests(expires_in: 300, required: false)
+      # owner answers it. +maximum_request_size+ limits the encoded request
+      # body in bytes; the 10 KiB default follows Auth0's published PAR limit.
+      # +required+ makes the authorization endpoint refuse requests that were
+      # not pushed, from every client; a single client can be required to push
+      # through its +require_pushed_authorization_requests+ column. Needs the
+      # table added by `rails generate doorkeeper:pushed_authorization_requests`.
+      def use_pushed_authorization_requests(expires_in: 300, maximum_request_size: 10 * 1024, required: false)
         unless expires_in.is_a?(Integer) && expires_in.positive?
           raise ArgumentError, "use_pushed_authorization_requests expires_in must be a positive Integer"
         end
+        unless maximum_request_size.is_a?(Integer) && maximum_request_size.positive?
+          raise ArgumentError, "use_pushed_authorization_requests maximum_request_size must be a positive Integer"
+        end
+        raise ArgumentError, "use_pushed_authorization_requests required must be true or false" unless [true, false].include?(required)
 
         @config.instance_variable_set(:@use_pushed_authorization_requests, true)
         @config.instance_variable_set(:@pushed_authorization_request_expires_in, expires_in)
+        @config.instance_variable_set(:@pushed_authorization_request_maximum_size, maximum_request_size)
         @config.instance_variable_set(:@require_pushed_authorization_requests, required)
       end
 
@@ -636,6 +642,7 @@ module Doorkeeper
     attr_reader :reuse_access_token,
                 :client_id_metadata_document_scopes,
                 :pushed_authorization_request_expires_in,
+                :pushed_authorization_request_maximum_size,
                 :enable_multiple_database_roles,
                 :token_secret_fallback_strategy,
                 :application_secret_fallback_strategy

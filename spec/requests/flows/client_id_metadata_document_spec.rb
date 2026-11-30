@@ -645,6 +645,43 @@ feature "Client ID Metadata Documents" do
       expect(Doorkeeper::AccessGrant.count).to eq(0)
     end
 
+    scenario "a client whose metadata requires PAR cannot start a direct authorization" do
+      config_is_set(:require_pushed_authorization_requests, false)
+      required = document.merge(require_pushed_authorization_requests: true)
+      stub_request(:get, client_id).to_return(status: 200, body: required.to_json)
+
+      authorize
+
+      i_should_see I18n.t("doorkeeper.errors.messages.invalid_request.pushed_request_required")
+      application = Doorkeeper::Application.find_by!(uid: client_id)
+      expect(application).to be_require_pushed_authorization_requests
+      expect(application.require_pushed_authorization_requests).to be(false)
+      expect(application.client_id_metadata_require_pushed_authorization_requests).to be(true)
+    end
+
+    scenario "a local PAR requirement survives metadata that omits its own policy" do
+      expect(push).to include("request_uri")
+      application = Doorkeeper::Application.find_by!(uid: client_id)
+      application.update!(require_pushed_authorization_requests: true)
+      Doorkeeper::OAuth::ClientIdMetadataDocument.cache.clear
+      config_is_set(:require_pushed_authorization_requests, false)
+
+      authorize
+
+      i_should_see I18n.t("doorkeeper.errors.messages.invalid_request.pushed_request_required")
+      application.reload
+      expect(application.require_pushed_authorization_requests).to be(true)
+      expect(application.client_id_metadata_require_pushed_authorization_requests).to be(false)
+    end
+
+    scenario "a malformed per-client PAR policy is refused" do
+      malformed = document.merge(require_pushed_authorization_requests: "yes")
+      stub_request(:get, client_id).to_return(status: 200, body: malformed.to_json)
+
+      expect(push).to include("error" => "invalid_client")
+      expect(Doorkeeper::Application.find_by(uid: client_id)).to be_nil
+    end
+
     scenario "a client whose document is refused is not authenticated" do
       stub_request(:get, client_id).to_return(status: 404)
 

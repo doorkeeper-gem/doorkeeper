@@ -36,6 +36,25 @@ RSpec.describe "Pushed authorization request endpoint" do
     json_response["request_uri"]
   end
 
+  def encoded_push_body(state: "xyz")
+    URI.encode_www_form(
+      client_id: client.uid,
+      response_type: "code",
+      redirect_uri: client.redirect_uri,
+      scope: "public",
+      state: state,
+    )
+  end
+
+  def post_encoded_push(body, content_length: body.bytesize)
+    post "/oauth/par", params: body,
+                       headers: {
+                         "CONTENT_LENGTH" => content_length.to_s,
+                         "CONTENT_TYPE" => "application/x-www-form-urlencoded",
+                         "HTTP_AUTHORIZATION" => basic_auth_header_for_client(client),
+                       }
+  end
+
   describe "POST /oauth/par" do
     it "stores the request and returns a request_uri (RFC 9126 §2.2)" do
       push
@@ -46,6 +65,51 @@ RSpec.describe "Pushed authorization request endpoint" do
       expect(json_response["expires_in"]).to eq(90)
       expect(json_response["request_uri"]).to match(/\Aurn:ietf:params:oauth:request_uri:[A-Za-z0-9_-]{43}\z/)
       expect(Doorkeeper::PushedAuthorizationRequest.count).to eq(1)
+    end
+
+    it "accepts a request exactly at the configured size limit" do
+      body = encoded_push_body
+      config_is_set(:pushed_authorization_request_maximum_size, body.bytesize)
+
+      post_encoded_push(body)
+
+      expect(response).to have_http_status(:created)
+    end
+
+    it "returns 413 when the encoded request exceeds the configured limit (RFC 9126 section 2.3)" do
+      body = encoded_push_body(state: "x" * 64)
+      config_is_set(:pushed_authorization_request_maximum_size, body.bytesize - 1)
+
+      post_encoded_push(body)
+
+      # Numeric for Rails 7.0 / Rack 2, which does not know :content_too_large.
+      expect(response).to have_http_status(413) # rubocop:disable RSpecRails/HttpStatus
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      expect(json_response).to include(
+        "error" => "invalid_request",
+        "error_description" => I18n.t("doorkeeper.errors.messages.invalid_request.request_too_large"),
+      )
+      expect(Doorkeeper::PushedAuthorizationRequest.count).to eq(0)
+    end
+
+    it "enforces the limit without Content-Length" do
+      body = encoded_push_body(state: "x" * 64)
+      config_is_set(:pushed_authorization_request_maximum_size, body.bytesize - 1)
+      env = Rack::MockRequest.env_for(
+        "/oauth/par",
+        method: "POST",
+        input: body,
+        "CONTENT_TYPE" => "application/x-www-form-urlencoded",
+        "HTTP_AUTHORIZATION" => basic_auth_header_for_client(client),
+        "HTTP_TRANSFER_ENCODING" => "chunked",
+      )
+      env.delete("CONTENT_LENGTH")
+
+      status, _, response_body = Rails.application.call(env)
+      response_body.close if response_body.respond_to?(:close)
+
+      expect(status).to eq(413)
+      expect(Doorkeeper::PushedAuthorizationRequest.count).to eq(0)
     end
 
     it "uses client_secret_post authentication" do
@@ -122,6 +186,101 @@ RSpec.describe "Pushed authorization request endpoint" do
       expect(response.headers["WWW-Authenticate"]).to start_with("Basic")
     end
 
+    it "does not advertise Basic for an unsupported authorization scheme" do
+      post "/oauth/par", params: push_params.merge(client_id: client.uid),
+                         headers: { "HTTP_AUTHORIZATION" => "Digest opaque" }
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.headers).not_to have_key("WWW-Authenticate")
+    end
+
+    it "refuses bracketed forms of scalar parameters instead of dropping them" do
+      %i[client_id code_challenge redirect_uri response_type state].each do |parameter|
+        value = parameter == :client_id ? client.uid : "malformed"
+        push(push_params.merge(parameter => [value]))
+
+        expect(response).to have_http_status(:bad_request), "#{parameter}[] answered #{response.status}"
+        expect(json_response["error"]).to eq("invalid_request")
+      end
+      expect(Doorkeeper::PushedAuthorizationRequest.count).to eq(0)
+    end
+
+    it "still accepts the bracketed resource extension" do
+      config_is_set(:resource_indicator_validator, ->(resources, _) { resources.all? { |resource| resource.start_with?("https://") } })
+      resources = %w[https://api.example/accounts https://api.example/payments]
+
+      push(push_params.merge(resource: resources))
+
+      expect(response).to have_http_status(:created)
+      expect(Doorkeeper::PushedAuthorizationRequest.last.authorization_params["resource"]).to eq(resources)
+    end
+
+    it "refuses a structured scope instead of pushing the default scopes (RFC 6749 §3.3)" do
+      [{ "a" => "b" }, ["write"]].each do |scope|
+        push(push_params.merge(scope: scope))
+
+        expect(response).to have_http_status(:bad_request), "scope #{scope.inspect} answered #{response.status}"
+        expect(json_response["error"]).to eq("invalid_request")
+      end
+      expect(Doorkeeper::PushedAuthorizationRequest.count).to eq(0)
+    end
+
+    it "refuses literal non-ASCII form bytes instead of raising" do
+      body = encoded_push_body.sub("state=xyz", "state=é")
+
+      post_encoded_push(body)
+
+      expect(response).to have_http_status(:bad_request)
+      expect(json_response["error"]).to eq("invalid_request")
+      expect(Doorkeeper::PushedAuthorizationRequest.count).to eq(0)
+    end
+
+    it "refuses repeated scalar parameters instead of accepting Rack's collapsed value" do
+      body = "#{URI.encode_www_form(
+        client_id: client.uid,
+        response_type: "code",
+        redirect_uri: client.redirect_uri,
+        scope: "public",
+      )}&scope=write"
+
+      post "/oauth/par", params: body,
+                         headers: {
+                           "CONTENT_TYPE" => "application/x-www-form-urlencoded",
+                           "HTTP_AUTHORIZATION" => basic_auth_header_for_client(client),
+                         }
+
+      expect(response).to have_http_status(:bad_request)
+      expect(json_response["error"]).to eq("invalid_request")
+      expect(Doorkeeper::PushedAuthorizationRequest.count).to eq(0)
+    end
+
+    it "refuses a body that is not application/x-www-form-urlencoded (RFC 9126 section 2)" do
+      post "/oauth/par", params: push_params.merge(client_id: client.uid).to_json,
+                         headers: {
+                           "CONTENT_TYPE" => "application/json",
+                           "HTTP_AUTHORIZATION" => basic_auth_header_for_client(client),
+                         }
+
+      expect(response).to have_http_status(:bad_request)
+      expect(json_response["error"]).to eq("invalid_request")
+      expect(Doorkeeper::PushedAuthorizationRequest.count).to eq(0)
+    end
+
+    it "pushes the default scopes when none is requested" do
+      push(push_params.except(:scope))
+
+      expect(response).to have_http_status(:created)
+      expect(Doorkeeper::PushedAuthorizationRequest.last.authorization_params).not_to have_key("scope")
+    end
+
+    it "answers 405 under Rack::Lint too, whose Rack 3 rules want lowercase header names" do
+      status, headers, body = Rack::Lint.new(Rails.application).call(Rack::MockRequest.env_for("/oauth/par", method: "GET"))
+      body.close
+
+      expect(status).to eq(405)
+      expect(headers["allow"]).to eq("POST")
+    end
+
     it "answers every other method with 405 (RFC 9126 §2.3)" do
       %i[get put patch delete options head].each do |method|
         process method, "/oauth/par"
@@ -174,6 +333,41 @@ RSpec.describe "Pushed authorization request endpoint" do
   end
 
   describe "GET /oauth/authorize with a request_uri" do
+    it "keeps compatibility with extensions overriding the three-argument PreAuthorization initializer" do
+      uri = pushed_request_uri
+      base_class = Doorkeeper::OAuth::PreAuthorization
+      extension = Class.new(base_class) do
+        def initialize(server, parameters = {}, resource_owner = nil)
+          super
+        end
+      end
+      extension.define_singleton_method(:validations) { base_class.validations }
+      stub_const("Doorkeeper::OAuth::PreAuthorization", extension)
+
+      get "/oauth/authorize", params: { client_id: client.uid, request_uri: uri }
+
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "keeps the pushed client on the primary through authorization validation" do
+      uri = pushed_request_uri
+      config_is_set(:enable_multiple_database_roles, true)
+      roles = []
+      allow(ActiveRecord::Base).to receive(:connected_to).with(role: :writing) do |**, &block|
+        roles << :writing
+        block.call
+      ensure
+        roles.pop
+      end
+      allow(Doorkeeper::Application).to receive(:by_uid).and_wrap_original do |lookup, uid|
+        lookup.call(uid) if roles.last == :writing
+      end
+
+      get "/oauth/authorize", params: { client_id: client.uid, request_uri: uri }
+
+      expect(response).to have_http_status(:ok)
+    end
+
     it "uses the pushed parameters, not the ones the request carries (RFC 9126 §4)" do
       uri = pushed_request_uri
 

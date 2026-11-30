@@ -51,6 +51,27 @@ RSpec.describe Doorkeeper::OAuth::PreAuthorization do
     expect(pre_auth).to be_authorizable
   end
 
+  describe "#preload_client" do
+    it "uses a matching client without looking it up again" do
+      resolved_client = client
+      expect(Doorkeeper::OAuth::Client).not_to receive(:find)
+
+      expect(pre_auth.preload_client(resolved_client)).to be(pre_auth)
+      expect(pre_auth).to be_authorizable
+      expect(pre_auth.client).to be(resolved_client)
+    end
+
+    it "ignores a preloaded client for another client_id" do
+      other_client = Doorkeeper::OAuth::Client.new(FactoryBot.create(:application))
+      expect(Doorkeeper::OAuth::Client).to receive(:find).with(client.uid).and_call_original
+
+      pre_auth.preload_client(other_client)
+
+      expect(pre_auth).to be_authorizable
+      expect(pre_auth.client.uid).to eq(client.uid)
+    end
+  end
+
   context "when using default grant flows" do
     it 'accepts "code" as response type' do
       attributes[:response_type] = "code"

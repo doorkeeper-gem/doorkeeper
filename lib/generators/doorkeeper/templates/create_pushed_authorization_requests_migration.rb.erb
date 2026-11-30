@@ -13,7 +13,9 @@ class CreatePushedAuthorizationRequests < ActiveRecord::Migration<%= migration_v
     add_index :oauth_pushed_authorization_requests, :reference, unique: true
     add_index :oauth_pushed_authorization_requests, :expires_at
 
-    # RFC 9126 §6: clients that may only start an authorization through PAR.
+    # RFC 9126 §6: locally administered and client-metadata PAR policies.
     add_column :oauth_applications, :require_pushed_authorization_requests, :boolean, null: false, default: false
+    add_column :oauth_applications, :client_id_metadata_require_pushed_authorization_requests,
+               :boolean, null: false, default: false
   end
 end

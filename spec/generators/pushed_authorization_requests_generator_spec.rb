@@ -24,6 +24,7 @@ RSpec.describe Doorkeeper::PushedAuthorizationRequestsGenerator do
         assert migration.include?("ActiveRecord::Migration[7.1]\n")
         assert migration.include?("create_table :oauth_pushed_authorization_requests")
         assert migration.include?("add_column :oauth_applications, :require_pushed_authorization_requests, :boolean")
+        assert migration.include?("add_column :oauth_applications, :client_id_metadata_require_pushed_authorization_requests")
       end
     end
   end

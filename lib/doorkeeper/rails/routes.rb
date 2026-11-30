@@ -80,8 +80,9 @@ module Doorkeeper
 
       def pushed_authorization_request_routes(mapping)
         routes.post "par", controller: mapping[:controllers], action: :create
-        # RFC 9126 §2.3: other methods are answered with 405.
-        routes.match "par", via: :all, to: ->(_env) { [405, { "Allow" => "POST" }, []] }
+        # RFC 9126 §2.3: other methods are answered with 405. A raw Rack
+        # response, so the header name is lowercase as Rack 3 requires.
+        routes.match "par", via: :all, to: ->(_env) { [405, { "allow" => "POST" }, []] }
       end
 
       def introspect_routes(mapping)
