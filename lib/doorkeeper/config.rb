@@ -337,6 +337,11 @@ module Doorkeeper
     # it takes effect only once the `refresh_token_revoked_at` column exists
     # (`rails generate doorkeeper:refresh_token_revoked_at`).
     option :revoke_previous_access_token_on_refresh, default: true
+    # With refresh tokens revoked on use (the `previous_refresh_token`
+    # column), how long a refresh token stays usable after it was exchanged,
+    # if the token it was exchanged for is not used first. nil (the default)
+    # keeps it usable until that first use, however long that takes.
+    option :refresh_token_transition_period, default: nil
     option :authorization_code_expires_in,  default: 600
     option :orm,                            default: :active_record
     option :native_redirect_uri,            default: "urn:ietf:wg:oauth:2.0:oob", deprecated: true

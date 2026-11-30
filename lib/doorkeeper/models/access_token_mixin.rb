@@ -58,6 +58,18 @@ module Doorkeeper
         find_by(refresh_token: previous_refresh_token)
       end
 
+      # Whether a token was issued in exchange for the refresh token
+      # +refresh_token+ (its value as stored) before +time+.
+      #
+      # @param refresh_token [#to_s] refresh token value as stored
+      # @param time [Time] the moment to compare with
+      #
+      # @return [Boolean]
+      #
+      def exchanged_before?(refresh_token, time)
+        where(previous_refresh_token: refresh_token.to_s).where(created_at: ...time).exists?
+      end
+
       # Revokes AccessToken records that have not been revoked and associated
       # with the specific Application and Resource Owner.
       #

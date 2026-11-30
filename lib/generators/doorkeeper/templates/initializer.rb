@@ -365,6 +365,16 @@ Doorkeeper.configure do
   #
   # revoke_previous_access_token_on_refresh false
 
+  # With refresh tokens revoked on use (`rails generate doorkeeper:previous_refresh_token`),
+  # a refresh token stays usable after it is exchanged until the access token it
+  # was exchanged for is first used, so a client whose response was lost, or that
+  # refreshed twice at once, can repeat the refresh. That transition period has no
+  # time limit by default: a client that refreshes ahead and then idles leaves the
+  # previous refresh token usable for as long. Set a limit to treat a refresh token
+  # presented again after it as reused (`invalid_grant`).
+  #
+  # refresh_token_transition_period 60.seconds
+
   # Provide support for an owner to be assigned to each registered application (disabled by default)
   # Optional parameter confirmation: true (default: false) if you want to enforce ownership of
   # a registered application
