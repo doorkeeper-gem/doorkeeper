@@ -58,16 +58,22 @@ module Doorkeeper
         find_by(refresh_token: previous_refresh_token)
       end
 
-      # Whether a token was issued in exchange for the refresh token
-      # +refresh_token+ (its value as stored) before +time+.
+      # Whether the refresh token of +access_token+ was exchanged longer ago
+      # than +refresh_token_transition_period+ allows, while the token it was
+      # exchanged for is still unused (its first use revokes the refresh
+      # token): presenting it again counts as reuse.
       #
-      # @param refresh_token [#to_s] refresh token value as stored
-      # @param time [Time] the moment to compare with
+      # @param access_token [Doorkeeper::AccessToken]
       #
       # @return [Boolean]
       #
-      def exchanged_before?(refresh_token, time)
-        where(previous_refresh_token: refresh_token.to_s).where(created_at: ...time).exists?
+      def refresh_token_transition_over?(access_token)
+        period = Doorkeeper.config.refresh_token_transition_period
+        return false if period.nil? || access_token.refresh_token.blank? || !refresh_token_revoked_on_use?
+
+        where(previous_refresh_token: access_token.refresh_token.to_s)
+          .where(created_at: ...(Time.now.utc - period))
+          .exists?
       end
 
       # Revokes AccessToken records that have not been revoked and associated
@@ -234,7 +240,8 @@ module Doorkeeper
       #   that is not revoked, false otherwise
       #
       def refresh_token_usable?(access_token)
-        access_token.refresh_token.blank? || !access_token.refresh_token_revoked?
+        access_token.refresh_token.blank? ||
+          (!access_token.refresh_token_revoked? && !refresh_token_transition_over?(access_token))
       end
 
       # Checks whether the token scopes match the scopes from the parameters

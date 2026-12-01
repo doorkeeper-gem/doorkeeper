@@ -9,5 +9,8 @@ class AddPreviousRefreshTokenToAccessTokens < ActiveRecord::Migration<%= migrati
       default: "",
       null: false
     )
+    # For `refresh_token_transition_period`, which looks tokens up by the
+    # refresh token they were exchanged for.
+    add_index :oauth_access_tokens, %i[previous_refresh_token created_at]
   end
 end
