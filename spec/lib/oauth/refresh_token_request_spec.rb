@@ -451,6 +451,8 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
       end
 
       it "refuses nothing on a first exchange, however old the refresh token" do
+        refresh_token # issued now, exchanged an hour later
+
         Timecop.freeze(Time.now.utc + 3600) do
           expect { request.authorize }.to change { client.reload.access_tokens.count }.by(1)
         end

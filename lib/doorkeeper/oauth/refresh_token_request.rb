@@ -92,15 +92,9 @@ module Doorkeeper
         Doorkeeper.config.access_token_model.refresh_token_revoked_on_use?
       end
 
-      # The presented refresh token was exchanged longer ago than
-      # +refresh_token_transition_period+ allows, and the token it was
-      # exchanged for has not been used since (that use would have revoked
-      # it): presenting it now counts as reuse.
+      # See `AccessTokenMixin.refresh_token_transition_over?`.
       def transition_period_over?
-        period = Doorkeeper.config.refresh_token_transition_period
-        return false if period.nil?
-
-        Doorkeeper.config.access_token_model.exchanged_before?(refresh_token.refresh_token, Time.now.utc - period)
+        Doorkeeper.config.access_token_model.refresh_token_transition_over?(refresh_token)
       end
 
       # The presented refresh token can be revoked on its own, leaving the

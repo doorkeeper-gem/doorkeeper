@@ -104,6 +104,9 @@ class CreateDoorkeeperTables < ActiveRecord::Migration<%= migration_version %>
     end
 
     add_index :oauth_access_tokens, :token, unique: true
+    # For `refresh_token_transition_period`, which looks tokens up by the
+    # refresh token they were exchanged for.
+    add_index :oauth_access_tokens, %i[previous_refresh_token created_at]
 
     # See https://github.com/doorkeeper-gem/doorkeeper/issues/1592
     if ActiveRecord::Base.connection.adapter_name == "SQLServer"

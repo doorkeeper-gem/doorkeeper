@@ -593,6 +593,41 @@ RSpec.describe Doorkeeper::AccessToken do
       end
     end
 
+    # The check the refresh_token grant makes, so that reuse_access_token
+    # never hands out a refresh token that grant would refuse.
+    describe ".refresh_token_usable?" do
+      let(:token) { FactoryBot.create :access_token, use_refresh_token: true }
+
+      before do
+        allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(true)
+        config_is_set(:refresh_token_transition_period, 60)
+      end
+
+      def exchange(token, at:)
+        FactoryBot.create(:access_token, use_refresh_token: true, previous_refresh_token: token.refresh_token,
+                                         created_at: at)
+      end
+
+      it "is true for a refresh token exchanged within the transition period" do
+        exchange(token, at: Time.now.utc - 59)
+
+        expect(described_class.refresh_token_usable?(token)).to be(true)
+      end
+
+      it "is false for one exchanged longer ago, its successor unused" do
+        exchange(token, at: Time.now.utc - 61)
+
+        expect(described_class.refresh_token_usable?(token)).to be(false)
+      end
+
+      it "is true for one exchanged long ago without a transition period" do
+        config_is_set(:refresh_token_transition_period, nil)
+        exchange(token, at: Time.now.utc - 3600)
+
+        expect(described_class.refresh_token_usable?(token)).to be(true)
+      end
+    end
+
     describe "#refresh_token_revoked?" do
       let(:token) { FactoryBot.create :access_token, use_refresh_token: true }
 

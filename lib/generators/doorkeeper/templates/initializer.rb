@@ -371,7 +371,9 @@ Doorkeeper.configure do
   # refreshed twice at once, can repeat the refresh. That transition period has no
   # time limit by default: a client that refreshes ahead and then idles leaves the
   # previous refresh token usable for as long. Set a limit to treat a refresh token
-  # presented again after it as reused (`invalid_grant`).
+  # presented again after it as reused (`invalid_grant`). Each refresh then looks
+  # tokens up by `previous_refresh_token`: an install that added the column before
+  # this option existed should add an index on (previous_refresh_token, created_at).
   #
   # refresh_token_transition_period 60.seconds
 
