@@ -227,6 +227,21 @@ RSpec.describe Doorkeeper::OAuth::PasswordAccessTokenRequest do
           expect(token.resource).to be_nil
         end
       end
+
+      context "without resource indicator when require_resource_indicator is set" do
+        subject(:request) do
+          described_class.new(server, client, credentials, owner)
+        end
+
+        before { config_is_set(:require_resource_indicator, true) }
+
+        it "rejects the request with invalid_target without issuing a token" do
+          response = nil
+          expect { response = request.authorize }.not_to(change { Doorkeeper::AccessToken.count })
+          expect(response).to be_a(Doorkeeper::OAuth::ErrorResponse)
+          expect(response.body[:error]).to eq(:invalid_target)
+        end
+      end
     end
 
     context "when resource_indicator_validator rejects the resource" do

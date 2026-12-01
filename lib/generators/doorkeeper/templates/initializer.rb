@@ -806,4 +806,14 @@ Doorkeeper.configure do
   #   allowed = %w[https://api.example.com/ https://calendar.example.com/]
   #   resource_indicators.all? { |r| allowed.include?(r) }
   # }
+
+  # Require the `resource` parameter (RFC 8707 leaves it optional): an
+  # authorization request, or a client credentials or password token request,
+  # that names no resource is refused with `invalid_target`. Exchanging an
+  # authorization code and refreshing a token may still omit it, as the
+  # resources of the grant or of the refreshed token apply. Needs
+  # resource_indicator_validator. The MCP authorization spec requires clients
+  # to send `resource` (disabled by default).
+  #
+  # require_resource_indicator true
 end

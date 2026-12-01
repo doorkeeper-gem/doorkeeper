@@ -224,6 +224,41 @@ RSpec.describe Doorkeeper::Config do
     end
   end
 
+  describe "require_resource_indicator" do
+    it "is false by default" do
+      expect(config.require_resource_indicator).to be(false)
+    end
+
+    it "can change the value" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        resource_indicator_validator ->(_indicators, _client) { true }
+        require_resource_indicator true
+      end
+
+      expect(config.require_resource_indicator).to be(true)
+    end
+
+    it "warns when resource_indicator_validator is not set" do
+      expect(Rails.logger).to receive(:warn).with(/require_resource_indicator is set, but resource_indicator_validator/)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        require_resource_indicator true
+      end
+    end
+
+    it "does not warn when resource_indicator_validator is set" do
+      expect(Rails.logger).not_to receive(:warn).with(/require_resource_indicator/)
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        resource_indicator_validator ->(_indicators, _client) { true }
+        require_resource_indicator true
+      end
+    end
+  end
+
   describe "revoke_previous_access_token_on_refresh" do
     it "is true by default" do
       expect(config.revoke_previous_access_token_on_refresh).to be(true)

@@ -21,6 +21,7 @@ module Doorkeeper
         validate_deprecated_grant_flows
         validate_issuer_format
         validate_issuer_metadata_discoverability
+        validate_require_resource_indicator
       end
 
       private
@@ -304,6 +305,20 @@ module Doorkeeper
           "oauth-authorization-server#{uri.path}), so they will not discover the " \
           "document. Use a host-only issuer, or route the derived well-known path " \
           "to Doorkeeper.",
+        )
+      end
+
+      # Without a validator the `resource` parameter is ignored, so
+      # require_resource_indicator alone would refuse nothing while the
+      # configuration reads as if a resource were required.
+      def validate_require_resource_indicator
+        return unless require_resource_indicator
+        return if resource_indicator_validator
+
+        ::Rails.logger.warn(
+          "[DOORKEEPER] require_resource_indicator is set, but resource_indicator_validator " \
+          "is not, so the `resource` parameter is ignored and requests naming no resource " \
+          "are not refused. Configure resource_indicator_validator.",
         )
       end
 

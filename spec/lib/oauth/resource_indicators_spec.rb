@@ -105,6 +105,21 @@ RSpec.describe "Resource Indicators (RFC 8707)" do
         expect(pre_auth).to be_authorizable
       end
     end
+
+    context "when require_resource_indicator is set" do
+      before { config_is_set(:require_resource_indicator, true) }
+
+      it "is not authorizable without resource indicators" do
+        parameters.delete(:resource)
+        expect(pre_auth).not_to be_authorizable
+        expect(pre_auth.error).to eq(Doorkeeper::Errors::InvalidTarget)
+      end
+
+      it "is authorizable with a resource indicator" do
+        expect(pre_auth).to be_authorizable
+        expect(pre_auth.resource_indicators).to eq([resource_uri])
+      end
+    end
   end
 
   describe "Authorization Code Grant" do
@@ -172,6 +187,17 @@ RSpec.describe "Resource Indicators (RFC 8707)" do
         request.authorize
         token = Doorkeeper::AccessToken.last
         expect(token.resource).to eq("#{resource_uri} #{second_resource_uri}")
+      end
+
+      # The grant already holds the resources asked for at the authorization
+      # endpoint, so requiring the parameter does not reach the code exchange.
+      it "issues a token bound to the grant's resource set when require_resource_indicator is set" do
+        config_is_set(:require_resource_indicator, true)
+
+        request.authorize
+
+        expect(request.error).to be_nil
+        expect(Doorkeeper::AccessToken.last.resource).to eq("#{resource_uri} #{second_resource_uri}")
       end
     end
 
@@ -354,6 +380,25 @@ RSpec.describe "Resource Indicators (RFC 8707)" do
       end
     end
 
+    context "without resource indicator when require_resource_indicator is set" do
+      before { config_is_set(:require_resource_indicator, true) }
+
+      let(:request) do
+        Doorkeeper::OAuth::ClientCredentialsRequest.new(
+          Doorkeeper.config,
+          client,
+          scope: "public",
+        )
+      end
+
+      it "rejects the request with invalid_target" do
+        response = nil
+        expect { response = request.authorize }.not_to(change { Doorkeeper::AccessToken.count })
+        expect(response).to be_a(Doorkeeper::OAuth::ErrorResponse)
+        expect(response.body[:error]).to eq(:invalid_target)
+      end
+    end
+
     context "with token reuse enabled" do
       before do
         Doorkeeper.configure do
@@ -533,6 +578,19 @@ RSpec.describe "Resource Indicators (RFC 8707)" do
 
       it "inherits resource from the original token" do
         request.authorize
+        new_token = Doorkeeper::AccessToken.order(:created_at).last
+        expect(new_token.id).not_to eq(access_token.id)
+        expect(new_token.resource).to eq("#{resource_uri} #{second_resource_uri}")
+      end
+
+      # RFC 8707 §2.2: a refresh request may omit `resource`, the resources of
+      # the refreshed token then apply.
+      it "inherits resource from the original token when require_resource_indicator is set" do
+        config_is_set(:require_resource_indicator, true)
+
+        request.authorize
+
+        expect(request.error).to be_nil
         new_token = Doorkeeper::AccessToken.order(:created_at).last
         expect(new_token.id).not_to eq(access_token.id)
         expect(new_token.resource).to eq("#{resource_uri} #{second_resource_uri}")

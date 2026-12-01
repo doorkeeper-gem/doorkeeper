@@ -8,6 +8,7 @@ User-visible changes worth mentioning.
 ## main
 
 - [#PR ID] Description of the change.
+- [#PR ID] Add the `require_resource_indicator` option (default `false`): with `resource_indicator_validator` set, an authorization request, or a client credentials or password token request, that names no `resource` is refused with `invalid_target` (RFC 8707). Exchanging an authorization code and refreshing a token may still omit it, as the grant's resources apply.
 
 ## 6.0.0.rc4
 

@@ -461,6 +461,14 @@ module Doorkeeper
     #
     option :resource_indicator_validator, default: nil
 
+    # Refuse with `invalid_target` an authorization request, or a client
+    # credentials or password token request, that names no `resource`
+    # (RFC 8707 leaves the parameter optional). Exchanging an authorization code
+    # and refreshing a token may still omit it: the resources of the grant or
+    # of the refreshed token apply. Takes effect only with
+    # +resource_indicator_validator+ set.
+    option :require_resource_indicator, default: false
+
     # Replay guard for `private_key_jwt` client assertions (jti single-use
     # tracking, OIDC Core §9). The default guard remembers jti values in
     # process-local memory, so it cannot see a replay delivered to a
