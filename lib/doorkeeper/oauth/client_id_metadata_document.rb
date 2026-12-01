@@ -261,7 +261,7 @@ module Doorkeeper
         row if materialized?(row) && !other_client?(row, application.uid)
       end
 
-      # A document may list redirect URIs this server refuses (e.g. http://localhost); keep the rest.
+      # A document may list redirect URIs this server refuses (e.g. http://example.com); keep the rest.
       # Whitespace would split one URI into several once stored. Out-of-band shows the code to whoever
       # is at the screen, which an unregistered client must not be able to ask for.
       def self.acceptable_redirect_uris(application, uris)

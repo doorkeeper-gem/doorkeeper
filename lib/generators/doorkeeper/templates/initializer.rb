@@ -467,13 +467,24 @@ Doorkeeper.configure do
   # by default in non-development environments). OAuth2 delegates security in
   # communication to the HTTPS protocol so it is wise to keep this enabled.
   #
+  # Loopback redirect uris (127.0.0.0/8, [::1] and localhost) are accepted over
+  # HTTP when this is true, as RFC 8252 Section 7.3 allows for native apps.
+  #
   # Callable objects such as proc, lambda, block or any object that responds to
-  # #call can be used in order to allow conditional checks (to allow non-SSL
-  # redirects to localhost for example).
+  # #call can be used in order to allow conditional checks. A callable replaces
+  # the loopback exception, so it decides for loopback uris too.
   #
   # force_ssl_in_redirect_uri !Rails.env.development?
   #
-  # force_ssl_in_redirect_uri { |uri| uri.host != 'localhost' }
+  # To require HTTPS for loopback redirect uris as well:
+  #
+  # force_ssl_in_redirect_uri { true }
+  #
+  # To allow HTTP for another host too, keeping the loopback exception:
+  #
+  # force_ssl_in_redirect_uri do |uri|
+  #   !Doorkeeper::OAuth::Helpers::URIChecker.loopback_uri?(uri) && uri.host != "app.test"
+  # end
 
   # Specify what redirect URI's you want to block during Application creation.
   # Any redirect URI is allowed by default.

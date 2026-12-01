@@ -169,6 +169,32 @@ RSpec.describe Doorkeeper::RedirectUriValidator do
       error = client.errors[:redirect_uri].first
       expect(error).to eq(I18n.t("activerecord.errors.models.doorkeeper/application.attributes.redirect_uri.secured_uri"))
     end
+
+    # RFC 8252 Section 7.3: a native app receives the redirect on a loopback
+    # interface over http, as it never leaves the device.
+    {
+      "http://127.0.0.1:8080/callback" => true,
+      "http://127.10.20.30/callback" => true,
+      "http://[::1]:8080/callback" => true,
+      "http://localhost:8080/callback" => true,
+      "http://128.0.0.1/callback" => false,
+      "http://localhost.example.com/callback" => false,
+      "http://[::2]/callback" => false,
+    }.each do |uri, loopback|
+      it "#{loopback ? "accepts" : "refuses"} #{uri}" do
+        client.redirect_uri = uri
+        expected = loopback ? [] : [I18n.t("activerecord.errors.models.doorkeeper/application.attributes.redirect_uri.secured_uri")]
+        client.validate
+        expect(client.errors[:redirect_uri]).to eq(expected)
+      end
+    end
+
+    it "leaves loopback uris to a conditional option" do
+      config_is_set(:force_ssl_in_redirect_uri, ->(_uri) { true })
+      client.redirect_uri = "http://127.0.0.1:8080/callback"
+      expect(client).not_to be_valid
+      expect(client.errors[:redirect_uri]).to eq([I18n.t("activerecord.errors.models.doorkeeper/application.attributes.redirect_uri.secured_uri")])
+    end
   end
 
   context "with a script scheme" do
