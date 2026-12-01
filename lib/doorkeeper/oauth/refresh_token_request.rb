@@ -40,31 +40,26 @@ module Doorkeeper
       end
 
       def before_successful_response
-        if refresh_token_revoked_on_use?
-          # Locked too, so that revoking this refresh token (RFC 7009, or an
-          # application revoking its own) and exchanging it take turns: an
-          # exchange that read the token before it was revoked would otherwise
-          # issue a token after the revocation. Several requests exchanging it
-          # during the transition period still all succeed, one after another;
-          # the old refresh token is revoked when the new token is first used.
-          refresh_token.with_lock do
-            raise Errors::InvalidGrantReuse if refresh_token_revoked?
+        # Locked, so that revoking this refresh token (RFC 7009, or an
+        # application revoking its own) and exchanging it take turns, and
+        # so that two exchanges of a token revoked on exchange can't both
+        # issue one. With refresh tokens revoked on use, several requests
+        # exchanging it during the transition period still all succeed, one
+        # after another; it is revoked when the new token is first used.
+        refresh_token.with_lock do
+          raise Errors::InvalidGrantReuse if refresh_token_revoked?
 
+          if refresh_token_revoked_on_use?
             # Presenting this refresh token proves the client received it, so
             # the transition period of the one it replaced is over.
             refresh_token.revoke_previous_refresh_token!
-            create_access_token
-          end
-        else
-          # Use locking when refresh tokens are revoked immediately
-          # to prevent race conditions where multiple tokens could be created
-          refresh_token.with_lock do
-            raise Errors::InvalidGrantReuse if refresh_token_revoked?
-
+          else
             revoke_refresh_token
-            create_access_token
           end
+
+          create_access_token
         end
+
         super
       end
 
