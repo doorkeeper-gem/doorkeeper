@@ -460,6 +460,14 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
     end
 
     context "without a transition period" do
+      # ORM extensions ship their own access token models, which may not
+      # have it.
+      it "never asks the access token model about one" do
+        expect(Doorkeeper::AccessToken).not_to receive(:refresh_token_transition_over?)
+
+        request.authorize
+      end
+
       it "repeats an exchange however long after it" do
         request.authorize
 

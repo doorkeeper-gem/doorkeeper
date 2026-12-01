@@ -93,7 +93,11 @@ module Doorkeeper
       end
 
       # See `AccessTokenMixin.refresh_token_transition_over?`.
+      # Only with the option set, so that access token models of ORM
+      # extensions without the method keep working when it is not.
       def transition_period_over?
+        return false if Doorkeeper.config.refresh_token_transition_period.nil?
+
         Doorkeeper.config.access_token_model.refresh_token_transition_over?(refresh_token)
       end
 
