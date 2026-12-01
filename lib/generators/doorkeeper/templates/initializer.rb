@@ -810,8 +810,9 @@ Doorkeeper.configure do
   # Require the `resource` parameter (RFC 8707 leaves it optional): an
   # authorization request, or a client credentials or password token request,
   # that names no resource is refused with `invalid_target`. Exchanging an
-  # authorization code and refreshing a token may still omit it, as the
-  # resources of the grant or of the refreshed token apply. Needs
+  # authorization code and refreshing a token may still omit it when the grant
+  # or the refreshed token has resources, which then apply; one issued without
+  # any (before this was set) has to name a resource. Needs
   # resource_indicator_validator. The MCP authorization spec requires clients
   # to send `resource` (disabled by default).
   #

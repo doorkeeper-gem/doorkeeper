@@ -203,6 +203,9 @@ module Doorkeeper
           config_validator: validator,
           client: client,
           grant_resource_indicators: @grant_resource_indicators,
+          # A grant issued before require_resource_indicator was set has no
+          # resources to inherit, so the token request has to name one.
+          required: Doorkeeper.config.require_resource_indicator && @grant_resource_indicators.blank?,
         )
         true
       rescue Errors::InvalidTarget
