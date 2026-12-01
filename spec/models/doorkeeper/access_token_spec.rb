@@ -604,8 +604,12 @@ RSpec.describe Doorkeeper::AccessToken do
       end
 
       def exchange(token, at:)
-        FactoryBot.create(:access_token, use_refresh_token: true, previous_refresh_token: token.refresh_token,
-                                         created_at: at)
+        FactoryBot.create(
+          :access_token,
+          use_refresh_token: true,
+          previous_refresh_token: token.refresh_token,
+          created_at: at,
+        )
       end
 
       it "is true for a refresh token exchanged within the transition period" do
