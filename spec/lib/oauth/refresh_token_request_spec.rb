@@ -394,43 +394,25 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
       ).to eq(refresh_token.refresh_token)
     end
 
-    it "lets several requests exchange the same refresh token" do
-      request.authorize
+    it "lets several requests exchange the same refresh token without locking it" do
+      expect(refresh_token).not_to receive(:lock!)
 
       expect do
+        request.authorize
         described_class.new(server, refresh_token, credentials).authorize
-      end.to change { client.reload.access_tokens.count }.by(1)
+      end.to change { client.reload.access_tokens.count }.by(2)
     end
 
-    # A revocation of the presented refresh token (RFC 7009) that lands
-    # between validation and the exchange must not be followed by a token.
-    # Inside the lock, it would hold this row while writing the one it
-    # replaced, the reverse of the order in which revoke_all_for may take
-    # them.
-    it "ends the transition period of the token it replaced outside the lock" do
-      locked = false
-      allow(refresh_token).to receive(:with_lock).and_wrap_original do |original, *args, &block|
-        locked = true
-        original.call(*args, &block)
-      ensure
-        locked = false
-      end
-      expect(refresh_token).to receive(:revoke_previous_refresh_token!) do
-        expect(locked).to be(false)
-      end
-
-      request.authorize
-    end
-
-    it "checks for revocation inside the lock" do
-      allow(refresh_token).to receive(:with_lock) do |&block|
-        allow(refresh_token).to receive(:refresh_token_revoked?).and_return(true)
-        block.call
+    # Another request (RFC 7009, say) revokes the presented refresh token
+    # after the exchange checked it, while the new token is being created.
+    it "refuses the exchange and revokes the new token when the refresh token is revoked meanwhile" do
+      allow(Doorkeeper::AccessToken).to receive(:create_for).and_wrap_original do |original, **attributes|
+        original.call(**attributes).tap { Doorkeeper::AccessToken.find(refresh_token.id).revoke }
       end
 
       expect(request).to be_valid
       expect { request.authorize }.to raise_error(Doorkeeper::Errors::InvalidGrantReuse)
-      expect(client.reload.access_tokens.count).to eq(1)
+      expect(request.access_token.reload).to be_revoked
     end
   end
 

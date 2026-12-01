@@ -40,26 +40,52 @@ module Doorkeeper
       end
 
       def before_successful_response
-        # Locked, so that revoking this refresh token (RFC 7009, or an
-        # application revoking its own) and exchanging it take turns, and
-        # so that two exchanges of a token revoked on exchange can't both
-        # issue one. With refresh tokens revoked on use, several requests
-        # exchanging it during the transition period still all succeed, one
-        # after another; it is revoked when the new token is first used.
-        refresh_token.with_lock do
+        if refresh_token_revoked_on_use?
+          # No lock, so that several requests exchanging this refresh token
+          # during its transition period run side by side (#1779): it is
+          # revoked when one of the new tokens is first used. A revocation
+          # that lands while the new token is created is caught by reading
+          # the presented token again afterwards.
           raise Errors::InvalidGrantReuse if refresh_token_revoked?
 
-          revoke_refresh_token unless refresh_token_revoked_on_use?
+          # Presenting this refresh token proves the client received it, so
+          # the transition period of the one it replaced is over.
+          refresh_token.revoke_previous_refresh_token!
           create_access_token
+          refuse_if_revoked_meanwhile!
+        else
+          # Use locking when refresh tokens are revoked immediately
+          # to prevent race conditions where multiple tokens could be created
+          refresh_token.with_lock do
+            raise Errors::InvalidGrantReuse if refresh_token_revoked?
+
+            revoke_refresh_token
+            create_access_token
+          end
         end
-
-        # Presenting this refresh token proves the client received it, so the
-        # transition period of the one it replaced is over. Outside the lock:
-        # it writes that other token, whose row a bulk revocation
-        # (`revoke_all_for`) may hold while it waits for this one.
-        refresh_token.revoke_previous_refresh_token! if refresh_token_revoked_on_use?
-
         super
+      end
+
+      # Refuses the exchange if the presented refresh token was revoked
+      # (RFC 7009, or an application revoking its own) after the check above,
+      # and revokes the token just issued for it, with its refresh token, so
+      # that nothing outlives the revocation. A revocation after this read
+      # comes after the exchange.
+      def refuse_if_revoked_meanwhile!
+        reload_refresh_token
+        return unless refresh_token_revoked?
+
+        access_token.revoke
+        raise Errors::InvalidGrantReuse
+      end
+
+      # On the primary, like the writes: a lagging read replica may not have
+      # the revocation yet. `reload` skips Active Record's query cache.
+      def reload_refresh_token
+        model = refresh_token.class
+        return refresh_token.reload unless model.respond_to?(:with_primary_role)
+
+        model.with_primary_role { refresh_token.reload }
       end
 
       def refresh_token_revoked_on_use?
