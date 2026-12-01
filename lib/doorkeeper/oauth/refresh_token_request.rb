@@ -49,16 +49,15 @@ module Doorkeeper
         refresh_token.with_lock do
           raise Errors::InvalidGrantReuse if refresh_token_revoked?
 
-          if refresh_token_revoked_on_use?
-            # Presenting this refresh token proves the client received it, so
-            # the transition period of the one it replaced is over.
-            refresh_token.revoke_previous_refresh_token!
-          else
-            revoke_refresh_token
-          end
-
+          revoke_refresh_token unless refresh_token_revoked_on_use?
           create_access_token
         end
+
+        # Presenting this refresh token proves the client received it, so the
+        # transition period of the one it replaced is over. Outside the lock:
+        # it writes that other token, whose row a bulk revocation
+        # (`revoke_all_for`) may hold while it waits for this one.
+        refresh_token.revoke_previous_refresh_token! if refresh_token_revoked_on_use?
 
         super
       end

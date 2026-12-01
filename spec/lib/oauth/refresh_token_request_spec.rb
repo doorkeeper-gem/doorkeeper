@@ -404,6 +404,24 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
 
     # A revocation of the presented refresh token (RFC 7009) that lands
     # between validation and the exchange must not be followed by a token.
+    # Inside the lock, it would hold this row while writing the one it
+    # replaced, the reverse of the order in which revoke_all_for may take
+    # them.
+    it "ends the transition period of the token it replaced outside the lock" do
+      locked = false
+      allow(refresh_token).to receive(:with_lock).and_wrap_original do |original, *args, &block|
+        locked = true
+        original.call(*args, &block)
+      ensure
+        locked = false
+      end
+      expect(refresh_token).to receive(:revoke_previous_refresh_token!) do
+        expect(locked).to be(false)
+      end
+
+      request.authorize
+    end
+
     it "checks for revocation inside the lock" do
       allow(refresh_token).to receive(:with_lock) do |&block|
         allow(refresh_token).to receive(:refresh_token_revoked?).and_return(true)
