@@ -263,6 +263,8 @@ A client such as ChatGPT authenticates with `private_key_jwt` whenever the serve
 allow_http_loopback_redirect_uris true
 ```
 
+The [ORM extensions](#extensions) that ship their own redirect URI validator (Sequel) ignore this option until they add it; with those, let loopback redirects through with a block instead: `force_ssl_in_redirect_uri { |uri| !Doorkeeper::OAuth::Helpers::URIChecker.loopback_uri?(uri) }`.
+
 - These clients get authorization codes only, always with S256 PKCE, and `skip_authorization` does not apply, so the user consents on every authorization, also when a confidential one already holds a token. The consent screen shows the document's host before its `client_name`, as the only verified hint of who is asking.
 - A failed fetch aborts the authorization request, also for a client seen before: new authorizations fail until its host answers again, while issued tokens and refresh keep working, as a transient failure must not invalidate them. A changed document updates the client on the next fetch.
 - A registered application whose `uid` is a URL is used as registered and never fetched. Turning the option off refuses the clients written from documents, but access tokens already issued stay valid until they expire.

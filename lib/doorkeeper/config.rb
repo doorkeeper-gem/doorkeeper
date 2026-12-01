@@ -510,7 +510,9 @@ module Doorkeeper
     # RFC 8252 Section 7.3 allows for native apps: the redirect never leaves
     # the device. Such a URI passes before force_ssl_in_redirect_uri is
     # consulted, so a callable given to it is not asked about loopback URIs.
-    # Off by default.
+    # Off by default. Read by the Active Record redirect URI validator: an ORM
+    # extension with its own validator (Sequel's) ignores it until it adds it,
+    # so there a force_ssl_in_redirect_uri block is still needed.
     #
     # @see https://datatracker.ietf.org/doc/html/rfc8252#section-7.3
     #

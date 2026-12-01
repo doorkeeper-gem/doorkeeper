@@ -480,6 +480,8 @@ Doorkeeper.configure do
   # Section 7.3 allows for native apps (CLIs, desktop apps), also in client ID
   # metadata documents. Loopback uris then pass before force_ssl_in_redirect_uri
   # is consulted, so a callable given to it is not asked about them. Off by default.
+  # Active Record only for now: with an ORM extension that has its own redirect
+  # uri validator (Sequel), use a force_ssl_in_redirect_uri block instead.
   #
   # allow_http_loopback_redirect_uris true
 
