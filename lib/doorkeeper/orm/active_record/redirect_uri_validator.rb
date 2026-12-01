@@ -65,20 +65,27 @@ module Doorkeeper
       uri.scheme.nil?
     end
 
-    # RFC 8252 Section 7.3 lets native apps receive the redirect on a
-    # loopback interface over plain http, as the request never leaves the
-    # device, so loopback URIs pass a boolean `force_ssl_in_redirect_uri`.
-    # A callable decides on its own.
-    # @see https://datatracker.ietf.org/doc/html/rfc8252#section-7.3
     def invalid_ssl_uri?(uri)
+      return false if allowed_http_loopback_uri?(uri)
+
       forces_ssl = Doorkeeper.config.force_ssl_in_redirect_uri
       non_https = uri.try(:scheme) == "http"
 
       if forces_ssl.respond_to?(:call)
         forces_ssl.call(uri) && non_https
       else
-        forces_ssl && non_https && !Doorkeeper::OAuth::Helpers::URIChecker.loopback_uri?(uri)
+        forces_ssl && non_https
       end
+    end
+
+    # RFC 8252 Section 7.3 lets native apps receive the redirect on a
+    # loopback interface over plain http, as it never leaves the device.
+    # With allow_http_loopback_redirect_uris such a URI passes before
+    # force_ssl_in_redirect_uri is consulted, be it a boolean or a callable.
+    # @see https://datatracker.ietf.org/doc/html/rfc8252#section-7.3
+    def allowed_http_loopback_uri?(uri)
+      Doorkeeper.config.allow_http_loopback_redirect_uris &&
+        Doorkeeper::OAuth::Helpers::URIChecker.loopback_uri?(uri)
     end
   end
 end

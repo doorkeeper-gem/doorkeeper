@@ -181,19 +181,23 @@ RSpec.describe Doorkeeper::RedirectUriValidator do
       "http://localhost.example.com/callback" => false,
       "http://[::2]/callback" => false,
     }.each do |uri, loopback|
-      it "#{loopback ? "accepts" : "refuses"} #{uri}" do
-        client.redirect_uri = uri
-        expected = loopback ? [] : [I18n.t("activerecord.errors.models.doorkeeper/application.attributes.redirect_uri.secured_uri")]
-        client.validate
-        expect(client.errors[:redirect_uri]).to eq(expected)
-      end
-    end
+      { "true" => true, "a callable returning true" => ->(_uri) { true } }.each do |name, force_ssl|
+        it "refuses #{uri} under #{name} without allow_http_loopback_redirect_uris" do
+          config_is_set(:force_ssl_in_redirect_uri, force_ssl)
+          client.redirect_uri = uri
+          client.validate
+          expect(client.errors[:redirect_uri]).to eq([I18n.t("activerecord.errors.models.doorkeeper/application.attributes.redirect_uri.secured_uri")])
+        end
 
-    it "leaves loopback uris to a conditional option" do
-      config_is_set(:force_ssl_in_redirect_uri, ->(_uri) { true })
-      client.redirect_uri = "http://127.0.0.1:8080/callback"
-      expect(client).not_to be_valid
-      expect(client.errors[:redirect_uri]).to eq([I18n.t("activerecord.errors.models.doorkeeper/application.attributes.redirect_uri.secured_uri")])
+        it "#{loopback ? "accepts" : "refuses"} #{uri} under #{name} with allow_http_loopback_redirect_uris" do
+          config_is_set(:force_ssl_in_redirect_uri, force_ssl)
+          config_is_set(:allow_http_loopback_redirect_uris, true)
+          client.redirect_uri = uri
+          expected = loopback ? [] : [I18n.t("activerecord.errors.models.doorkeeper/application.attributes.redirect_uri.secured_uri")]
+          client.validate
+          expect(client.errors[:redirect_uri]).to eq(expected)
+        end
+      end
     end
   end
 

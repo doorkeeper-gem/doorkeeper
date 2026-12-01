@@ -8,7 +8,7 @@ User-visible changes worth mentioning.
 ## main
 
 - [#PR ID] Description of the change.
-- [#PR ID] `force_ssl_in_redirect_uri true` (the default outside development) now accepts http redirect URIs on the loopback interface (`127.0.0.0/8`, `[::1]`, `localhost`), as RFC 8252 Section 7.3 allows for native apps, also in client ID metadata documents. A block given to the option still decides for every URI; `force_ssl_in_redirect_uri { true }` keeps refusing them.
+- [#2014] Add `allow_http_loopback_redirect_uris` (default `false`): http redirect URIs on the loopback interface (`127.0.0.0/8`, `[::1]`, `localhost`) are accepted wherever `force_ssl_in_redirect_uri` requires https, as RFC 8252 Section 7.3 allows for native apps, also in client ID metadata documents. They pass before `force_ssl_in_redirect_uri` is consulted, also when it is a callable. `force_ssl_in_redirect_uri` itself is unchanged.
 
 ## 6.0.0.rc4
 
