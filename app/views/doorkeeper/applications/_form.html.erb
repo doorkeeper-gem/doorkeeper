@@ -39,6 +39,19 @@
     </div>
   </div>
 
+  <% if Doorkeeper.config.pushed_authorization_requests_per_client? %>
+    <div class="form-group row">
+      <%= f.label :require_pushed_authorization_requests, class: 'col-sm-2 form-check-label font-weight-bold' %>
+      <div class="col-sm-10">
+        <%= f.check_box :require_pushed_authorization_requests, class: "checkbox #{ 'is-invalid' if application.errors[:require_pushed_authorization_requests].present? }" %>
+        <%= doorkeeper_errors_for application, :require_pushed_authorization_requests %>
+        <span class="form-text text-secondary">
+          <%= t('doorkeeper.applications.help.require_pushed_authorization_requests') %>
+        </span>
+      </div>
+    </div>
+  <% end %>
+
   <div class="form-group row">
     <%= f.label :scopes, class: 'col-sm-2 col-form-label font-weight-bold' %>
     <div class="col-sm-10">

@@ -146,6 +146,10 @@ module Doorkeeper
       end
     end
 
+    # RFC 9126 / RFC 9101 §6.2: the request_uri is unknown, expired, already
+    # used, or was issued to another client.
+    InvalidRequestUri = Class.new(BaseResponseError)
+
     UnauthorizedClient = Class.new(BaseResponseError)
     UnsupportedResponseType = Class.new(BaseResponseError)
     UnsupportedResponseMode = Class.new(BaseResponseError)

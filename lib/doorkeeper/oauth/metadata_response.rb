@@ -41,6 +41,7 @@ module Doorkeeper
             client_id_metadata_document_supported: (true if config.use_client_id_metadata_documents?),
           }
           data.compact!
+          data.merge!(pushed_authorization_request_metadata) if config.use_pushed_authorization_requests?
 
           # userinfo_endpoint is intentionally advertised as null for backwards
           # compatibility; it is meant to be populated through custom_metadata
@@ -114,6 +115,15 @@ module Doorkeeper
 
       def introspection_endpoint
         endpoint_for(:tokens, action: "introspect")
+      end
+
+      # RFC 9126 §5. The server-wide policy only: a per-client requirement
+      # is client metadata (§6), not server metadata.
+      def pushed_authorization_request_metadata
+        {
+          pushed_authorization_request_endpoint: endpoint_for(:pushed_authorization_requests, action: "create"),
+          require_pushed_authorization_requests: config.require_pushed_authorization_requests?,
+        }.compact
       end
 
       def introspection_enabled?

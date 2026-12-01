@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema.define(version: 20260930000000) do
+ActiveRecord::Schema.define(version: 20261130000000) do
 
   create_table "oauth_access_grants", force: :cascade do |t|
     t.integer "resource_owner_id", null: false
@@ -67,8 +67,21 @@ ActiveRecord::Schema.define(version: 20260930000000) do
     t.text "jwks"
     t.string "jwks_uri"
     t.datetime "client_id_metadata_materialized_at"
+    t.boolean "client_id_metadata_require_pushed_authorization_requests", default: false, null: false
+    t.boolean "require_pushed_authorization_requests", default: false, null: false
     t.index ["owner_id", "owner_type"], name: "index_oauth_applications_on_owner_id_and_owner_type"
     t.index ["uid"], name: "index_oauth_applications_on_uid", unique: true
+  end
+
+  create_table "oauth_pushed_authorization_requests", force: :cascade do |t|
+    t.integer "application_id", null: false
+    t.string "reference", null: false
+    t.text "authorization_params", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "created_at", null: false
+    t.index ["application_id"], name: "index_oauth_pushed_authorization_requests_on_application_id"
+    t.index ["expires_at"], name: "index_oauth_pushed_authorization_requests_on_expires_at"
+    t.index ["reference"], name: "index_oauth_pushed_authorization_requests_on_reference", unique: true
   end
 
   create_table "users", force: :cascade do |t|

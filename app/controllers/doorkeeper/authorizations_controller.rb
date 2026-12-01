@@ -2,6 +2,13 @@
 
 module Doorkeeper
   class AuthorizationsController < Doorkeeper::ApplicationController
+    include Helpers::PreAuthParams
+
+    # Not for #show: displaying a code already issued is no authorization request.
+    before_action :load_pushed_request,
+                  only: %i[new create destroy],
+                  prepend: true,
+                  if: -> { Doorkeeper.config.use_pushed_authorization_requests? }
     before_action :validate_client,
                   only: :new,
                   if: -> { Doorkeeper.config.validate_client_before_resource_owner_authentication? }
@@ -27,6 +34,9 @@ module Doorkeeper
     def destroy
       return if refuse_invalid_client?(pre_auth)
 
+      # Single use (RFC 9126 §4): a request_uri another request used up is not denied twice.
+      return render_pushed_request_error(invalid_request_uri_response) if @pushed_request && !@pushed_request.consume!
+
       redirect_or_render(authorization.deny)
     rescue Doorkeeper::Errors::InvalidTokenStrategy => e
       error_response = get_error_response_from_exception(e)
@@ -39,6 +49,64 @@ module Doorkeeper
     end
 
     private
+
+    # RFC 9126 §4: a request_uri stands for the pushed request, whose
+    # parameters replace whatever else the request carries. It is bound to the
+    # client it was issued to, and not used up before the request is answered
+    # (see #authorize_response), as the resource owner may have to sign in first.
+    #
+    # Server policy, or the client's, may make PAR the only way in; other
+    # requests are refused with invalid_request (RFC 9126 §4). They are not
+    # redirected: nothing about them, the redirect URI included, was checked.
+    def load_pushed_request
+      if params.key?(:request_uri)
+        pushed_requests = Doorkeeper.config.pushed_authorization_request_model
+        return render_pushed_request_error(server_error_response) unless pushed_requests.storage_ready?
+
+        @pushed_request = pushed_requests.find_valid(params[:request_uri], params[:client_id])
+        render_pushed_request_error(invalid_request_uri_response) unless @pushed_request
+      elsif pushed_request_required?
+        render_pushed_request_error(OAuth::InvalidRequestResponse.new(reason: :pushed_request_required))
+      end
+    end
+
+    # The client's own requirement (RFC 9126 section 6) is asked of the
+    # application model, so a custom one can answer it; one that does not know
+    # about it requires nothing. A URL client is discovered here because its
+    # metadata can itself require PAR, including on its first authorization.
+    def pushed_request_required?
+      return true if Doorkeeper.config.require_pushed_authorization_requests?
+
+      client_id = params[:client_id]
+      application = if OAuth::ClientIdMetadataDocument.url?(client_id)
+                      OAuth::ClientIdMetadataDocument.application(client_id)
+                    else
+                      Doorkeeper.config.application_model.by_uid(client_id)
+                    end
+      !!application.try(:require_pushed_authorization_requests?)
+    end
+
+    def server_error_response
+      OAuth::ErrorResponse.new(name: :server_error, exception_class: Errors::ServerError)
+    end
+
+    def invalid_request_uri_response
+      OAuth::ErrorResponse.new(name: :invalid_request_uri, exception_class: Errors::InvalidRequestUri)
+    end
+
+    def render_pushed_request_error(error_response)
+      error_response.raise_exception! if Doorkeeper.config.raise_on_errors?
+
+      render_error_response(error_response)
+    end
+
+    def pre_auth_params
+      return super unless @pushed_request
+
+      ActionController::Parameters
+        .new(@pushed_request.authorization_params)
+        .permit(*pre_auth_param_fields, :resource, resource: [])
+    end
 
     def render_success
       if skip_authorization? || can_authorize_response?
@@ -112,7 +180,25 @@ module Doorkeeper
     # owner-dependent validations (authorize_resource_owner_for_client) and the
     # views need the one built with current_resource_owner.
     def client_pre_auth
-      @client_pre_auth ||= OAuth::PreAuthorization.new(Doorkeeper.configuration, pre_auth_params)
+      @client_pre_auth ||= build_pre_authorization
+    end
+
+    def build_pre_authorization(resource_owner = nil)
+      pre_authorization = OAuth::PreAuthorization.new(
+        Doorkeeper.configuration,
+        pre_auth_params,
+        resource_owner,
+      )
+      pre_authorization.preload_client(preloaded_pushed_client) if @pushed_request
+      pre_authorization
+    end
+
+    # A pushed request was resolved on the primary; carry that client through
+    # both pre-authorization passes so replica lag cannot invalidate it again.
+    def preloaded_pushed_client
+      @preloaded_pushed_client ||= Doorkeeper.config.application_model.with_primary_role do
+        OAuth::Client.find(params[:client_id])
+      end
     end
 
     # Never for a client known only from its metadata document, confidential or not: anyone can publish one.
@@ -164,41 +250,7 @@ module Doorkeeper
     end
 
     def pre_auth
-      @pre_auth ||= OAuth::PreAuthorization.new(
-        Doorkeeper.configuration,
-        pre_auth_params,
-        current_resource_owner,
-      )
-    end
-
-    def pre_auth_params
-      # RFC 8707: `resource` may appear as a single value (?resource=…) or as
-      # a Rails-style array (?resource[]=…&resource[]=…). Both scalar and array
-      # forms are permitted through strong parameters.
-      #
-      # NOTE: The RFC wire format uses repeated keys (?resource=…&resource=…),
-      # but Rack collapses those into the last value. Clients targeting this
-      # endpoint must use the resource[] bracket syntax for multiple values.
-      params
-        .slice(*pre_auth_param_fields, :resource)
-        .permit(*pre_auth_param_fields, :resource, resource: [])
-    end
-
-    def pre_auth_param_fields
-      @pre_auth_param_fields ||= custom_access_token_attributes + %i[
-        client_id
-        code_challenge
-        code_challenge_method
-        response_type
-        response_mode
-        redirect_uri
-        scope
-        state
-      ]
-    end
-
-    def custom_access_token_attributes
-      Doorkeeper.config.custom_access_token_attributes.map(&:to_sym)
+      @pre_auth ||= build_pre_authorization(current_resource_owner)
     end
 
     def authorization
@@ -215,6 +267,12 @@ module Doorkeeper
           response = pre_auth.error_response
           response.raise_exception! if Doorkeeper.config.raise_on_errors?
           return response
+        end
+
+        # Single use (RFC 9126 §4): of concurrent requests only one is answered.
+        if @pushed_request && !@pushed_request.consume!
+          invalid_request_uri_response.raise_exception! if Doorkeeper.config.raise_on_errors?
+          return invalid_request_uri_response
         end
 
         context = build_context(pre_auth: pre_auth)

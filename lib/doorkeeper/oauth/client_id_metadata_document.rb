@@ -110,7 +110,7 @@ module Doorkeeper
       def self.refusal(client_id, document)
         return "its document is no JSON object" unless document.is_a?(Hash)
         return "its document names another client_id" unless document["client_id"] == client_id
-        return "its document has malformed redirect_uris, scope or client_name" unless well_typed?(document)
+        return "its document has malformed redirect_uris, scope, client_name or PAR policy" unless well_typed?(document)
         return "its document declares no authorization code flow" unless code_flow_declared?(document)
         return "its client_name cannot be shown" unless displayable?(display_name(client_id, document["client_name"]))
         return "its document declares no acceptable token endpoint auth method" if auth_methods(document).empty?
@@ -129,8 +129,10 @@ module Doorkeeper
 
       def self.well_typed?(document)
         uris = document["redirect_uris"]
+        par_required = document["require_pushed_authorization_requests"]
         uris.is_a?(Array) && uris.any? && uris.all? { |uri| uri.is_a?(String) } &&
-          document.values_at("scope", "client_name").all? { |value| value.nil? || value.is_a?(String) }
+          document.values_at("scope", "client_name").all? { |value| value.nil? || value.is_a?(String) } &&
+          (par_required.nil? || par_required == true || par_required == false)
       end
 
       # A client known from its document gets the authorization code flow only, so its grant and response
@@ -200,12 +202,7 @@ module Doorkeeper
         return log_refusal(application.uid, "lists no acceptable redirect URI") if redirect_uris.empty?
         return log_refusal(application.uid, "needs a jwks_uri column for private_key_jwt") unless key_storable?(application, document)
 
-        application.assign_attributes(
-          name: display_name(application.uid, document["client_name"]),
-          redirect_uri: redirect_uris.join("\n"),
-          scopes: scopes,
-          confidential: false,
-        )
+        assign_metadata(application, document, scopes, redirect_uris)
         assign_keys(application, document)
         application.public_send(:"#{MARKER}=", Time.current) unless materialized?(application)
         # A savepoint, so that losing the uid race leaves a caller's transaction usable for the re-read.
@@ -221,6 +218,20 @@ module Doorkeeper
       def self.key_storable?(application, document)
         application.respond_to?(:jwks_uri=) || (public_client?(document) && public_clients_accepted?)
       end
+
+      def self.assign_metadata(application, document, scopes, redirect_uris)
+        application.assign_attributes(
+          name: display_name(application.uid, document["client_name"]),
+          redirect_uri: redirect_uris.join("\n"),
+          scopes: scopes,
+          confidential: false,
+        )
+        application.try(
+          :client_id_metadata_require_pushed_authorization_requests=,
+          document["require_pushed_authorization_requests"] == true,
+        )
+      end
+      private_class_method :assign_metadata
 
       def self.assign_keys(application, document)
         return unless application.respond_to?(:jwks_uri=)

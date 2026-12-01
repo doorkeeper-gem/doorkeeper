@@ -60,6 +60,15 @@ module Doorkeeper
         valid?
       end
 
+      # Supplies a client already resolved and identifier-checked by the PAR
+      # path. Additive rather than an initializer keyword, so extensions that
+      # override the long-standing three-argument initializer remain compatible.
+      # The UID is checked again by #validate_client before the value is used.
+      def preload_client(client)
+        @preloaded_client = client
+        self
+      end
+
       # Runs only CLIENT_VALIDATIONS, in declared order, so a request
       # from an unknown client or with an invalid redirect URI can be refused
       # without a resource owner. Error precedence matches a full #validate
@@ -132,12 +141,17 @@ module Doorkeeper
       end
 
       def validate_client
-        @client = if ClientIdMetadataDocument.url?(client_id)
-                    ClientIdMetadataDocument.application(client_id)&.then { |application| OAuth::Client.new(application) }
-                  else
-                    OAuth::Client.find(client_id)
-                  end
+        preloaded_client = @preloaded_client if @preloaded_client&.uid == client_id
+        @client = preloaded_client || find_client
         @client.present?
+      end
+
+      def find_client
+        if ClientIdMetadataDocument.url?(client_id)
+          ClientIdMetadataDocument.application(client_id)&.then { |application| OAuth::Client.new(application) }
+        else
+          OAuth::Client.find(client_id)
+        end
       end
 
       def validate_client_supports_grant_flow

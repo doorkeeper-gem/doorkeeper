@@ -5,6 +5,14 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+# A branch in this repository fires both push and pull_request workflows. Keep
+# only the later run so their parallel Coveralls uploads do not race to submit
+# the same commit and flag names. The repository component keeps equally named
+# branches from different forks independent.
+concurrency:
+  group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: >-

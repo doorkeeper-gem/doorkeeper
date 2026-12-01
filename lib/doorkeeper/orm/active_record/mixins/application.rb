@@ -186,6 +186,19 @@ module Doorkeeper::Orm::ActiveRecord::Mixins
       end
     end
 
+    # RFC 9126 §6: whether the client may only start an authorization through
+    # a pushed authorization request. Locally administered policy and policy
+    # fetched from a Client ID Metadata Document are independent; either one
+    # requires PAR. False without the columns the generators add. Override it
+    # to decide from something else.
+    def require_pushed_authorization_requests?
+      locally_required = has_attribute?(:require_pushed_authorization_requests) &&
+                         self[:require_pushed_authorization_requests] == true
+      metadata_required = has_attribute?(:client_id_metadata_require_pushed_authorization_requests) &&
+                          self[:client_id_metadata_require_pushed_authorization_requests] == true
+      locally_required || metadata_required
+    end
+
     module ClassMethods
       # Returns Applications associated with active (not revoked) Access Tokens
       # that are owned by the specific Resource Owner.

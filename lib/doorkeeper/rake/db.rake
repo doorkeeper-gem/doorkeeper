@@ -8,6 +8,7 @@ namespace :doorkeeper do
       "doorkeeper:db:cleanup:expired_tokens",
       "doorkeeper:db:cleanup:revoked_grants",
       "doorkeeper:db:cleanup:expired_grants",
+      "doorkeeper:db:cleanup:expired_pushed_authorization_requests",
     ]
 
     namespace :cleanup do
@@ -47,6 +48,13 @@ namespace :doorkeeper do
       task expired_grants: "doorkeeper:setup" do
         cleaner = Doorkeeper::StaleRecordsCleaner.new(Doorkeeper.config.access_grant_model)
         cleaner.clean_expired(Doorkeeper.config.authorization_code_expires_in)
+      end
+
+      desc "Removes expired pushed authorization requests (RFC 9126)"
+      task expired_pushed_authorization_requests: "doorkeeper:setup" do
+        next unless Doorkeeper.config.use_pushed_authorization_requests?
+
+        Doorkeeper.config.pushed_authorization_request_model.delete_expired
       end
     end
   end

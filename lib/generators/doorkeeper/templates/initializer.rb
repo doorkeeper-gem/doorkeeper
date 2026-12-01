@@ -52,12 +52,15 @@ Doorkeeper.configure do
   # access_token_class "Doorkeeper::AccessToken"
   # access_grant_class "Doorkeeper::AccessGrant"
   # application_class "Doorkeeper::Application"
+  # pushed_authorization_request_class "Doorkeeper::PushedAuthorizationRequest"
   #
   # Don't forget to include Doorkeeper ORM mixins into your custom models:
   #
   #   *  ::Doorkeeper::Orm::ActiveRecord::Mixins::AccessToken - for access token
   #   *  ::Doorkeeper::Orm::ActiveRecord::Mixins::AccessGrant - for access grant
   #   *  ::Doorkeeper::Orm::ActiveRecord::Mixins::Application - for application (OAuth2 clients)
+  #   *  ::Doorkeeper::Orm::ActiveRecord::Mixins::PushedAuthorizationRequest - for pushed
+  #      authorization requests (RFC 9126)
   #
   # For example:
   #
@@ -263,6 +266,23 @@ Doorkeeper.configure do
   # allow_client_id_metadata_document do |client_id|
   #   %w[claude.ai chatgpt.com].include?(URI(client_id).host)
   # end
+
+  # Accept Pushed Authorization Requests (RFC 9126): clients POST the authorization request
+  # to /oauth/par, authenticating as at the token endpoint, and then send the user-agent to
+  # the authorization endpoint with only client_id and the returned request_uri. The pushed
+  # request is single use and expires after +expires_in+ seconds (a positive Integer), which
+  # has to cover sign in and consent. Requests over +maximum_request_size+ encoded bytes get
+  # 413 Payload Too Large; the 10 KiB default follows Auth0's published PAR limit. With
+  # +required: true+ the authorization endpoint refuses requests that were not pushed, from
+  # every client; to require it of some clients only, set their
+  # +require_pushed_authorization_requests+ column (editable in the applications admin).
+  # Needs the table and column of `rails generate doorkeeper:pushed_authorization_requests`
+  # (ActiveRecord only). Views that replace authorizations/new must post the request_uri back,
+  # as the default one does. API-only clients must send the request_uri with the POST/DELETE
+  # too. Expired rows are removed by `rake doorkeeper:db:cleanup`.
+  #
+  # use_pushed_authorization_requests expires_in: 300, maximum_request_size: 10 * 1024,
+  #                                   required: false
 
   # Validate the authorization request's client_id and redirect_uri before
   # authenticating the resource owner, so users are not sent through login for

@@ -33,6 +33,11 @@
     <h4><%= t('.confidential') %></h4>
     <p><code class="bg-light" id="confidential"><%= @application.confidential? %></code></p>
 
+    <% if Doorkeeper.config.pushed_authorization_requests_per_client? %>
+      <h4><%= t('.require_pushed_authorization_requests') %></h4>
+      <p><code class="bg-light" id="require_pushed_authorization_requests"><%= @application.require_pushed_authorization_requests? %></code></p>
+    <% end %>
+
     <h4><%= t('.callback_urls') %></h4>
 
     <% if @application.redirect_uri.present? %>

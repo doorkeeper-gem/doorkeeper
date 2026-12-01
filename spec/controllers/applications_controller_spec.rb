@@ -233,6 +233,18 @@ RSpec.describe Doorkeeper::ApplicationsController, type: :controller do
       expect(response).to be_redirect
     end
 
+    it "sets require_pushed_authorization_requests once PAR is enabled (RFC 9126 §6)" do
+      config_is_set(:use_pushed_authorization_requests, true)
+      params = { doorkeeper_application: { name: "Example", redirect_uri: "https://example.com", require_pushed_authorization_requests: "1" } }
+
+      post :create, params: params
+      expect(Doorkeeper::Application.last.require_pushed_authorization_requests).to be(true)
+
+      config_is_set(:use_pushed_authorization_requests, false)
+      post :create, params: params
+      expect(Doorkeeper::Application.last.require_pushed_authorization_requests).to be(false)
+    end
+
     it "shows application details" do
       application = FactoryBot.create(:application)
       get :show, params: { id: application.id, format: :html }

@@ -5,7 +5,7 @@ module Doorkeeper
     class ErrorResponse < BaseResponse
       include OAuth::Helpers
 
-      NON_REDIRECTABLE_STATES = %i[invalid_redirect_uri invalid_client].freeze
+      NON_REDIRECTABLE_STATES = %i[invalid_redirect_uri invalid_client invalid_request_uri].freeze
 
       def self.from_request(request, attributes = {})
         new(

@@ -8,6 +8,7 @@ User-visible changes worth mentioning.
 ## main
 
 - [#PR ID] Description of the change.
+- Add opt-in support for [Pushed Authorization Requests (RFC 9126)](https://datatracker.ietf.org/doc/html/rfc9126).
 
 ## 6.0.0.rc4
 
