@@ -66,13 +66,15 @@ module Doorkeeper
       def upgrade_fallback_value(instance, attr, plain_secret)
         return super unless attr == :refresh_token && refresh_token_revoked_on_use?
 
-        matched = instance.public_send(attr)
+        matched = instance.refresh_token
         with_primary_role do
-          transaction do
+          # A savepoint of its own, so that a failing successor update rolls
+          # back the upgrade too inside a surrounding transaction.
+          transaction(requires_new: true) do
             super.tap do |upgraded|
               next unless upgraded
 
-              where(previous_refresh_token: matched).update_all(previous_refresh_token: instance.public_send(attr))
+              where(previous_refresh_token: matched).update_all(previous_refresh_token: instance.refresh_token)
             end
           end
         end

@@ -462,7 +462,8 @@ RSpec.describe Doorkeeper::AccessToken do
             it "upgrades the successor's reference with it" do
               described_class.by_refresh_token(plain_refresh_token)
 
-              expect(successor.reload.previous_refresh_token).to eq(access_token.reload.refresh_token)
+              expect(access_token.reload.refresh_token).not_to eq(plain_refresh_token)
+              expect(successor.reload.previous_refresh_token).to eq(access_token.refresh_token)
               expect(described_class.by_previous_refresh_token(successor.previous_refresh_token)).to eq(access_token)
             end
 
@@ -473,6 +474,24 @@ RSpec.describe Doorkeeper::AccessToken do
 
               expect(access_token.reload.refresh_token).to eq(plain_refresh_token)
               expect(successor.reload.previous_refresh_token).to eq(plain_refresh_token)
+            end
+
+            # Inside a transaction whose caller carries on past the error, the
+            # upgrade must not be committed without the successor's update.
+            it "keeps the token's plain value when updating the successor fails" do
+              allow(described_class).to receive(:where).and_call_original
+              allow(described_class).to receive(:where).with(previous_refresh_token: plain_refresh_token)
+                .and_raise(ActiveRecord::StatementInvalid, "successor update failed")
+
+              error = nil
+              described_class.transaction do
+                described_class.by_refresh_token(plain_refresh_token)
+              rescue ActiveRecord::StatementInvalid => e
+                error = e
+              end
+
+              expect(error).to be_present
+              expect(access_token.reload.refresh_token).to eq(plain_refresh_token)
             end
           end
         end
