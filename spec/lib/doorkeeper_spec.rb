@@ -89,6 +89,10 @@ RSpec.describe Doorkeeper do
       expect(filter_params).to include(
         a_kind_of(Regexp).and(match("authentication_token")),
       )
+      # Holds a refresh token's stored value, plain text unless hashed.
+      expect(filter_params).to include(
+        a_kind_of(Regexp).and(match("previous_refresh_token")),
+      )
     end
 
     it "includes code parameter when authorization_code flow is enabled" do
