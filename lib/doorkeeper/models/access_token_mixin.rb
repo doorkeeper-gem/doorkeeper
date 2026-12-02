@@ -63,10 +63,13 @@ module Doorkeeper
       # tokens it was exchanged for, which hold its stored value: left at the
       # old value, they would no longer find it, and the first use of such a
       # token would leave it unrevoked (see `#revoke_previous_refresh_token!`).
+      #
+      # A blank stored value is no refresh token: tokens without a
+      # predecessor hold a blank +previous_refresh_token+ too.
       def upgrade_fallback_value(instance, attr, plain_secret)
-        return super unless attr == :refresh_token && refresh_token_revoked_on_use?
-
         matched = instance.refresh_token
+        return super if attr != :refresh_token || matched.blank? || !refresh_token_revoked_on_use?
+
         with_primary_role do
           # A savepoint of its own, so that a failing successor update rolls
           # back the upgrade too inside a surrounding transaction.
@@ -733,7 +736,7 @@ module Doorkeeper
     def revoke_previous_refresh_token!
       return if !self.class.refresh_token_revoked_on_use? || previous_refresh_token.blank?
 
-      old_refresh_token&.revoke_refresh_token
+      (old_refresh_token || old_refresh_token_upgraded_meanwhile)&.revoke_refresh_token
 
       if self.class.respond_to?(:with_primary_role)
         self.class.with_primary_role { update_attribute(:previous_refresh_token, "") }
@@ -752,6 +755,28 @@ module Doorkeeper
     #
     def old_refresh_token
       @old_refresh_token ||= self.class.by_previous_refresh_token(previous_refresh_token)
+    end
+
+    # The previous refresh token is upgraded together with this record's
+    # +previous_refresh_token+ when it is found through the fallback
+    # strategy (see `.upgrade_fallback_value`). This record may have been
+    # read before that, still holding the old value: read it again on the
+    # primary, and look the previous refresh token up by the new one. Only
+    # with a fallback strategy, without which nothing is upgraded.
+    def old_refresh_token_upgraded_meanwhile
+      return unless self.class.fallback_secret_strategy
+
+      read_value = previous_refresh_token
+      return reload_old_refresh_token(read_value) unless self.class.respond_to?(:with_primary_role)
+
+      self.class.with_primary_role { reload_old_refresh_token(read_value) }
+    end
+
+    def reload_old_refresh_token(read_value)
+      reload
+      return if previous_refresh_token.blank? || previous_refresh_token == read_value
+
+      self.class.by_previous_refresh_token(previous_refresh_token)
     end
 
     # Generates the refresh token with the configured generator class
