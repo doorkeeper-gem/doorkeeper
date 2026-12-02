@@ -414,6 +414,20 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
       expect { request.authorize }.to raise_error(Doorkeeper::Errors::InvalidGrantReuse)
       expect(request.access_token.reload).to be_revoked
     end
+
+    # ORM extensions reimplement the model mixins without the multiple database
+    # roles support of the ActiveRecord one, so the presented refresh token has
+    # to be read again without `with_primary_role` too.
+    it "refuses the exchange on an ORM without primary role support too" do
+      allow(Doorkeeper::AccessToken).to receive(:respond_to?).and_call_original
+      allow(Doorkeeper::AccessToken).to receive(:respond_to?).with(:with_primary_role).and_return(false)
+      allow(Doorkeeper::AccessToken).to receive(:create_for).and_wrap_original do |original, **attributes|
+        original.call(**attributes).tap { Doorkeeper::AccessToken.find(refresh_token.id).revoke }
+      end
+
+      expect { request.authorize }.to raise_error(Doorkeeper::Errors::InvalidGrantReuse)
+      expect(request.access_token.reload).to be_revoked
+    end
   end
 
   context "with clientless access tokens" do
