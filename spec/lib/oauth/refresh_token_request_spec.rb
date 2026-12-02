@@ -394,9 +394,25 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
       ).to eq(refresh_token.refresh_token)
     end
 
-    it "does not lock the previous token model" do
+    it "lets several requests exchange the same refresh token without locking it" do
       expect(refresh_token).not_to receive(:lock!)
-      request.authorize
+
+      expect do
+        request.authorize
+        described_class.new(server, refresh_token, credentials).authorize
+      end.to change { client.reload.access_tokens.count }.by(2)
+    end
+
+    # Another request (RFC 7009, say) revokes the presented refresh token
+    # after the exchange checked it, while the new token is being created.
+    it "refuses the exchange and revokes the new token when the refresh token is revoked meanwhile" do
+      allow(Doorkeeper::AccessToken).to receive(:create_for).and_wrap_original do |original, **attributes|
+        original.call(**attributes).tap { Doorkeeper::AccessToken.find(refresh_token.id).revoke }
+      end
+
+      expect(request).to be_valid
+      expect { request.authorize }.to raise_error(Doorkeeper::Errors::InvalidGrantReuse)
+      expect(request.access_token.reload).to be_revoked
     end
   end
 
