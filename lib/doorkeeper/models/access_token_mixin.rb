@@ -67,8 +67,10 @@ module Doorkeeper
       # A blank stored value is no refresh token: tokens without a
       # predecessor hold a blank +previous_refresh_token+ too.
       def upgrade_fallback_value(instance, attr, plain_secret)
+        return super unless attr == :refresh_token
+
         matched = instance.refresh_token
-        return super if attr != :refresh_token || matched.blank? || !refresh_token_revoked_on_use?
+        return super if matched.blank? || !refresh_token_revoked_on_use?
 
         with_primary_role do
           # A savepoint of its own, so that a failing successor update rolls
@@ -736,7 +738,7 @@ module Doorkeeper
     def revoke_previous_refresh_token!
       return if !self.class.refresh_token_revoked_on_use? || previous_refresh_token.blank?
 
-      (old_refresh_token || old_refresh_token_upgraded_meanwhile)&.revoke_refresh_token
+      (old_refresh_token || old_refresh_token_upgraded)&.revoke_refresh_token
 
       if self.class.respond_to?(:with_primary_role)
         self.class.with_primary_role { update_attribute(:previous_refresh_token, "") }
@@ -757,26 +759,17 @@ module Doorkeeper
       @old_refresh_token ||= self.class.by_previous_refresh_token(previous_refresh_token)
     end
 
-    # The previous refresh token is upgraded together with this record's
-    # +previous_refresh_token+ when it is found through the fallback
-    # strategy (see `.upgrade_fallback_value`). This record may have been
-    # read before that, still holding the old value: read it again on the
-    # primary, and look the previous refresh token up by the new one. Only
-    # with a fallback strategy, without which nothing is upgraded.
-    def old_refresh_token_upgraded_meanwhile
-      return unless self.class.fallback_secret_strategy
+    # A previous refresh token stored as plain text is upgraded when it is
+    # found through the `:plain` fallback strategy, together with the
+    # +previous_refresh_token+ of the records it was exchanged for (see
+    # `.upgrade_fallback_value`). This record can still hold the plain value:
+    # read before that upgrade, or issued by a request whose own upgrade lost
+    # to a concurrent one. That value is the refresh token itself, so the
+    # previous refresh token is found by its upgraded form.
+    def old_refresh_token_upgraded
+      return unless self.class.fallback_secret_strategy == ::Doorkeeper::SecretStoring::Plain
 
-      read_value = previous_refresh_token
-      return reload_old_refresh_token(read_value) unless self.class.respond_to?(:with_primary_role)
-
-      self.class.with_primary_role { reload_old_refresh_token(read_value) }
-    end
-
-    def reload_old_refresh_token(read_value)
-      reload
-      return if previous_refresh_token.blank? || previous_refresh_token == read_value
-
-      self.class.by_previous_refresh_token(previous_refresh_token)
+      self.class.find_by(refresh_token: self.class.secret_strategy.transform_secret(previous_refresh_token))
     end
 
     # Generates the refresh token with the configured generator class
