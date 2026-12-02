@@ -13,8 +13,8 @@ RSpec.describe Doorkeeper::OAuth::ResourceIndicatorValidator do
       expect(described_class.validate!([])).to eq([])
     end
 
-    # The array itself is present, so the blank check above lets it through;
-    # every member being blank still leaves nothing to validate.
+    # The array itself is present; every member being blank still leaves
+    # nothing to validate.
     it "returns empty array when every resource indicator is blank" do
       expect(described_class.validate!(["", nil])).to eq([])
     end
@@ -89,6 +89,21 @@ RSpec.describe Doorkeeper::OAuth::ResourceIndicatorValidator do
         expect do
           described_class.validate!(["https://api.example.com/"], config_validator: validator)
         end.to raise_error(Doorkeeper::Errors::InvalidTarget)
+      end
+    end
+
+    context "when a resource is required" do
+      [nil, "", [], ["", nil]].each do |blank|
+        it "raises InvalidTarget for #{blank.inspect}" do
+          expect do
+            described_class.validate!(blank, required: true)
+          end.to raise_error(Doorkeeper::Errors::InvalidTarget)
+        end
+      end
+
+      it "returns the validated URIs when a resource is given" do
+        result = described_class.validate!(["https://api.example.com/"], required: true)
+        expect(result).to eq(["https://api.example.com/"])
       end
     end
 

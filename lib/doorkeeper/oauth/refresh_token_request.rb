@@ -285,6 +285,10 @@ module Doorkeeper
           config_validator: validator,
           client: client && Doorkeeper::OAuth::Client.new(client),
           grant_resource_indicators: original_resources,
+          # A token issued before require_resource_indicator was set has no
+          # resources to inherit; without this its refreshes would go on
+          # issuing tokens with no audience.
+          required: Doorkeeper.config.require_resource_indicator && original_resources.blank?,
         )
         true
       rescue Errors::InvalidTarget

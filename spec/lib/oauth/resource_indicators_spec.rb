@@ -105,6 +105,21 @@ RSpec.describe "Resource Indicators (RFC 8707)" do
         expect(pre_auth).to be_authorizable
       end
     end
+
+    context "when require_resource_indicator is set" do
+      before { config_is_set(:require_resource_indicator, true) }
+
+      it "is not authorizable without resource indicators" do
+        parameters.delete(:resource)
+        expect(pre_auth).not_to be_authorizable
+        expect(pre_auth.error).to eq(Doorkeeper::Errors::InvalidTarget)
+      end
+
+      it "is authorizable with a resource indicator" do
+        expect(pre_auth).to be_authorizable
+        expect(pre_auth.resource_indicators).to eq([resource_uri])
+      end
+    end
   end
 
   describe "Authorization Code Grant" do
@@ -172,6 +187,71 @@ RSpec.describe "Resource Indicators (RFC 8707)" do
         request.authorize
         token = Doorkeeper::AccessToken.last
         expect(token.resource).to eq("#{resource_uri} #{second_resource_uri}")
+      end
+
+      # The grant already holds the resources asked for at the authorization
+      # endpoint, so requiring the parameter does not reach the code exchange.
+      it "issues a token bound to the grant's resource set when require_resource_indicator is set" do
+        config_is_set(:require_resource_indicator, true)
+
+        request.authorize
+
+        expect(request.error).to be_nil
+        expect(Doorkeeper::AccessToken.last.resource).to eq("#{resource_uri} #{second_resource_uri}")
+      end
+    end
+
+    # A grant issued before require_resource_indicator was set has no
+    # resources for the token to inherit.
+    context "when the grant has no resources" do
+      let(:access_grant) do
+        FactoryBot.create(
+          :access_grant,
+          application: application,
+          resource_owner_id: resource_owner.id,
+          resource_owner_type: resource_owner.class.name,
+          scopes: "public",
+        )
+      end
+
+      def exchange(**parameters)
+        Doorkeeper::OAuth::AuthorizationCodeRequest.new(
+          Doorkeeper.config,
+          access_grant,
+          application,
+          redirect_uri: access_grant.redirect_uri,
+          code_verifier: nil,
+          **parameters,
+        )
+      end
+
+      it "issues a token with no resource when resource is omitted" do
+        request = exchange
+
+        request.authorize
+
+        expect(request.error).to be_nil
+        expect(Doorkeeper::AccessToken.last.resource).to be_nil
+      end
+
+      context "when require_resource_indicator is set" do
+        before { config_is_set(:require_resource_indicator, true) }
+
+        it "rejects a token request without resource with invalid_target and issues no token" do
+          request = exchange
+
+          expect { request.authorize }.not_to change(Doorkeeper::AccessToken, :count)
+          expect(request.error).to eq(Doorkeeper::Errors::InvalidTarget)
+        end
+
+        it "issues a token bound to the resource the token request names" do
+          request = exchange(resource: [resource_uri])
+
+          request.authorize
+
+          expect(request.error).to be_nil
+          expect(Doorkeeper::AccessToken.last.resource).to eq(resource_uri)
+        end
       end
     end
 
@@ -351,6 +431,34 @@ RSpec.describe "Resource Indicators (RFC 8707)" do
         expect(response).to be_a(Doorkeeper::OAuth::TokenResponse)
         token = Doorkeeper::AccessToken.last
         expect(token.resource).to be_nil
+      end
+    end
+
+    context "without resource indicator when require_resource_indicator is set" do
+      before { config_is_set(:require_resource_indicator, true) }
+
+      let(:request) do
+        Doorkeeper::OAuth::ClientCredentialsRequest.new(
+          Doorkeeper.config,
+          client,
+          scope: "public",
+        )
+      end
+
+      it "rejects the request with invalid_target" do
+        response = nil
+        expect { response = request.authorize }.not_to(change { Doorkeeper::AccessToken.count })
+        expect(response).to be_a(Doorkeeper::OAuth::ErrorResponse)
+        expect(response.body[:error]).to eq(:invalid_target)
+      end
+
+      it "refuses a client that failed to authenticate with invalid_client" do
+        request = Doorkeeper::OAuth::ClientCredentialsRequest.new(Doorkeeper.config, nil, scope: "public")
+
+        response = nil
+        expect { response = request.authorize }.not_to(change { Doorkeeper::AccessToken.count })
+        expect(response.body[:error]).to eq(:invalid_client)
+        expect(response.status).to eq(:unauthorized)
       end
     end
 
@@ -536,6 +644,77 @@ RSpec.describe "Resource Indicators (RFC 8707)" do
         new_token = Doorkeeper::AccessToken.order(:created_at).last
         expect(new_token.id).not_to eq(access_token.id)
         expect(new_token.resource).to eq("#{resource_uri} #{second_resource_uri}")
+      end
+
+      # RFC 8707 §2.2: a refresh request may omit `resource`, the resources of
+      # the refreshed token then apply.
+      it "inherits resource from the original token when require_resource_indicator is set" do
+        config_is_set(:require_resource_indicator, true)
+
+        request.authorize
+
+        expect(request.error).to be_nil
+        new_token = Doorkeeper::AccessToken.order(:created_at).last
+        expect(new_token.id).not_to eq(access_token.id)
+        expect(new_token.resource).to eq("#{resource_uri} #{second_resource_uri}")
+      end
+    end
+
+    # A token issued before require_resource_indicator was set has no
+    # resources for the refreshed token to inherit.
+    context "when the refreshed token has no resources" do
+      let(:access_token) do
+        FactoryBot.create(
+          :access_token,
+          application: application,
+          resource_owner_id: resource_owner.id,
+          resource_owner_type: resource_owner.class.name,
+          scopes: "public",
+          use_refresh_token: true,
+        )
+      end
+
+      def refresh(**parameters)
+        Doorkeeper::OAuth::RefreshTokenRequest.new(
+          Doorkeeper.config,
+          access_token,
+          credentials,
+          refresh_token: access_token.refresh_token,
+          **parameters,
+        )
+      end
+
+      it "issues a new token with no resource when resource is omitted" do
+        request = refresh
+
+        request.authorize
+
+        expect(request.error).to be_nil
+        new_token = Doorkeeper::AccessToken.order(:created_at).last
+        expect(new_token.id).not_to eq(access_token.id)
+        expect(new_token.resource).to be_nil
+      end
+
+      context "when require_resource_indicator is set" do
+        before { config_is_set(:require_resource_indicator, true) }
+
+        it "rejects a refresh without resource with invalid_target and issues no token" do
+          request = refresh
+
+          expect { request.authorize }.not_to change(Doorkeeper::AccessToken, :count)
+          expect(request.error).to eq(Doorkeeper::Errors::InvalidTarget)
+        end
+
+        it "issues a new token bound to the resource the refresh names" do
+          request = refresh(resource: [resource_uri])
+
+          request.authorize
+
+          expect(request.error).to be_nil
+          new_token = Doorkeeper::AccessToken.order(:created_at).last
+          expect(new_token.id).not_to eq(access_token.id)
+          expect(new_token.resource).to eq(resource_uri)
+        end
       end
     end
 

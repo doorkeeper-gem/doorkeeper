@@ -8,6 +8,7 @@ User-visible changes worth mentioning.
 ## main
 
 - [#PR ID] Description of the change.
+- [#2013] Add the `require_resource_indicator` option (default `false`): with `resource_indicator_validator` set, an authorization request, or a client credentials or password token request, that names no `resource` is refused with `invalid_target` (RFC 8707). Exchanging an authorization code and refreshing a token may still omit it when the grant or the refreshed token has resources, which then apply; one issued without any, before the option was set, has to name a resource.
 - [#2014] Add `allow_http_loopback_redirect_uris` (default `false`): http redirect URIs on the loopback interface (`127.0.0.0/8`, `[::1]`, `localhost`) are accepted wherever `force_ssl_in_redirect_uri` requires https, as RFC 8252 Section 7.3 allows for native apps, also in client ID metadata documents. They pass before `force_ssl_in_redirect_uri` is consulted, also when it is a callable. `force_ssl_in_redirect_uri` itself is unchanged.
 - [#2012] Fix: with refresh tokens revoked on use, the refresh_token grant now reads the presented refresh token again after creating the new token, and refuses the exchange with `invalid_grant` if it was revoked meanwhile (RFC 7009, say), revoking the new token too. Before, such a revocation was followed by a newly issued token nothing revoked. No lock is taken, so exchanges repeated during the transition period still run side by side; the approach was suggested in review by a maintainer.
 

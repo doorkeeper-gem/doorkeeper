@@ -42,12 +42,13 @@ module Doorkeeper
       def validate_resource_indicators
         validator = Doorkeeper.config.resource_indicator_validator
         return true unless validator
-        return true if @raw_resource_indicators.blank?
+        return true if client.blank?
 
         @resolved_resource_indicators = ResourceIndicatorValidator.validate!(
           @raw_resource_indicators,
           config_validator: validator,
           client: client,
+          required: Doorkeeper.config.require_resource_indicator,
         )
         true
       rescue Errors::InvalidTarget

@@ -91,6 +91,7 @@ module Doorkeeper
           @raw_resource_indicators,
           config_validator: validator,
           client: client,
+          required: Doorkeeper.config.require_resource_indicator,
         )
         true
       rescue Errors::InvalidTarget

@@ -30,13 +30,17 @@ module Doorkeeper
       # @param client [Doorkeeper::OAuth::Client, nil] The requesting client
       # @param grant_resource_indicators [Array<String>, nil] Resource indicators from the
       #   original authorization grant (for subset enforcement on token requests)
+      # @param required [Boolean] Whether a request naming no resource is refused
+      #   (require_resource_indicator) rather than left unrestricted
       #
       # @return [Array<String>] Validated resource indicator URIs
       # @raise [Doorkeeper::Errors::InvalidTarget] When validation fails
-      def validate!(resource_indicators, config_validator: nil, client: nil, grant_resource_indicators: nil)
-        return [] if resource_indicators.blank?
-
+      def validate!(resource_indicators, config_validator: nil, client: nil, grant_resource_indicators: nil,
+                    required: false)
         indicators = Array.wrap(resource_indicators).reject(&:blank?).uniq
+        # RFC 8707 lets a client omit `resource`; invalid_target also covers a
+        # "missing" resource, which is what a server requiring one answers.
+        raise Errors::InvalidTarget if indicators.empty? && required
         return [] if indicators.empty?
 
         indicators.each { |uri| validate_uri!(uri) }
