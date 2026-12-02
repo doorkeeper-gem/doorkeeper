@@ -878,6 +878,12 @@ RSpec.describe Doorkeeper::Config do
     end
   end
 
+  describe "allow_http_loopback_redirect_uris" do
+    it "is false by default" do
+      expect(config.allow_http_loopback_redirect_uris).to be(false)
+    end
+  end
+
   describe "access_token_methods" do
     it "has defaults order" do
       expect(config.access_token_methods)

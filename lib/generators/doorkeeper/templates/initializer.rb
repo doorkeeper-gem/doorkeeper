@@ -475,6 +475,16 @@ Doorkeeper.configure do
   #
   # force_ssl_in_redirect_uri { |uri| uri.host != 'localhost' }
 
+  # Accept http redirect uris on the loopback interface (127.0.0.0/8, [::1] and
+  # localhost) even where force_ssl_in_redirect_uri requires HTTPS, as RFC 8252
+  # Section 7.3 allows for native apps (CLIs, desktop apps), also in client ID
+  # metadata documents. Loopback uris then pass before force_ssl_in_redirect_uri
+  # is consulted, so a callable given to it is not asked about them. Off by default.
+  # Active Record only for now: with an ORM extension that has its own redirect
+  # uri validator (Sequel), use a force_ssl_in_redirect_uri block instead.
+  #
+  # allow_http_loopback_redirect_uris true
+
   # Specify what redirect URI's you want to block during Application creation.
   # Any redirect URI is allowed by default.
   #
