@@ -448,6 +448,18 @@ RSpec.describe Doorkeeper::AccessToken do
             expect(described_class.find_by(refresh_token: access_token.refresh_token)).not_to be_nil
           end
 
+          # Tokens without a predecessor hold a blank previous_refresh_token,
+          # which a blank stored refresh token must not be taken to be.
+          it "leaves blank successor references alone when a blank refresh token is upgraded" do
+            allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(true)
+            access_token.update_column(:refresh_token, "")
+            unrelated = FactoryBot.create :access_token
+
+            described_class.by_refresh_token("")
+
+            expect(unrelated.reload.previous_refresh_token).to eq("")
+          end
+
           # The token it was exchanged for refers to it by its stored value,
           # and finds it by that value to revoke it on first use.
           context "when it was exchanged for another token" do
@@ -474,6 +486,48 @@ RSpec.describe Doorkeeper::AccessToken do
 
               expect(access_token.reload.refresh_token).to eq(plain_refresh_token)
               expect(successor.reload.previous_refresh_token).to eq(plain_refresh_token)
+            end
+
+            it "is revoked on first use of a successor read before the upgrade" do
+              read_before = described_class.find(successor.id)
+
+              described_class.by_refresh_token(plain_refresh_token)
+              read_before.revoke_previous_refresh_token!
+
+              expect(access_token.reload).to be_revoked
+              expect(successor.reload.previous_refresh_token).to eq("")
+            end
+
+            it "reads a successor read before the upgrade again on the primary" do
+              read_before = described_class.find(successor.id)
+              described_class.by_refresh_token(plain_refresh_token)
+
+              on_primary = false
+              allow(described_class).to receive(:with_primary_role).and_wrap_original do |original, &block|
+                on_primary = true
+                original.call(&block)
+              ensure
+                on_primary = false
+              end
+              reloaded_on_primary = []
+              allow(read_before).to receive(:reload).and_wrap_original do |original|
+                reloaded_on_primary << on_primary
+                original.call
+              end
+
+              read_before.revoke_previous_refresh_token!
+
+              expect(reloaded_on_primary).to eq([true])
+            end
+
+            it "updates the successor on the primary when writes are otherwise prevented" do
+              config_is_set(:enable_multiple_database_roles, true)
+
+              ActiveRecord::Base.while_preventing_writes do
+                described_class.by_refresh_token(plain_refresh_token)
+              end
+
+              expect(successor.reload.previous_refresh_token).to eq(access_token.reload.refresh_token)
             end
 
             # Inside a transaction whose caller carries on past the error, the
@@ -1689,6 +1743,13 @@ RSpec.describe Doorkeeper::AccessToken do
       expect(previous.reload).to be_refresh_token_revoked
       expect(previous).to be_accessible
       expect(token.reload.previous_refresh_token).to eq("")
+    end
+
+    it "does not read the record again for a missing previous token without a fallback strategy" do
+      token = FactoryBot.create(:access_token, previous_refresh_token: "vanished")
+      expect(token).not_to receive(:reload)
+
+      token.revoke_previous_refresh_token!
     end
 
     it "clears the attribute even when the previous token no longer exists" do
