@@ -9,6 +9,7 @@ User-visible changes worth mentioning.
 
 - [#PR ID] Description of the change.
 - [#PR ID] Add the `require_resource_indicator` option (default `false`): with `resource_indicator_validator` set, an authorization request, or a client credentials or password token request, that names no `resource` is refused with `invalid_target` (RFC 8707). Exchanging an authorization code and refreshing a token may still omit it when the grant or the refreshed token has resources, which then apply; one issued without any, before the option was set, has to name a resource.
+- [#2012] Fix: with refresh tokens revoked on use, the refresh_token grant now reads the presented refresh token again after creating the new token, and refuses the exchange with `invalid_grant` if it was revoked meanwhile (RFC 7009, say), revoking the new token too. Before, such a revocation was followed by a newly issued token nothing revoked. No lock is taken, so exchanges repeated during the transition period still run side by side; the approach was suggested in review by a maintainer.
 
 ## 6.0.0.rc4
 
