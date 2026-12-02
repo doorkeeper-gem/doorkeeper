@@ -80,6 +80,13 @@ RSpec.describe Doorkeeper::AccessToken do
             expect(access_token.reload.token).not_to eq(plain_text_token)
           end
 
+          it "upgrades it through a query that does not select the refresh token" do
+            scope = described_class.select(described_class.column_names - ["refresh_token"])
+
+            expect(scope.by_token(plain_text_token)).to be_present
+            expect(access_token.reload.token).not_to eq(plain_text_token)
+          end
+
           it "upgrades a plain token when falling back to it" do
             # Side-effect: This will automatically upgrade the token
             expect(described_class).to receive(:upgrade_fallback_value).and_call_original
@@ -498,26 +505,15 @@ RSpec.describe Doorkeeper::AccessToken do
               expect(successor.reload.previous_refresh_token).to eq("")
             end
 
-            it "reads a successor read before the upgrade again on the primary" do
-              read_before = described_class.find(successor.id)
+            # A request whose own upgrade lost to a concurrent one issues its
+            # token with the plain value, after the successors were updated.
+            it "is revoked on first use of a token issued with its plain value after the upgrade" do
               described_class.by_refresh_token(plain_refresh_token)
+              issued_after = FactoryBot.create :access_token, previous_refresh_token: plain_refresh_token
 
-              on_primary = false
-              allow(described_class).to receive(:with_primary_role).and_wrap_original do |original, &block|
-                on_primary = true
-                original.call(&block)
-              ensure
-                on_primary = false
-              end
-              reloaded_on_primary = []
-              allow(read_before).to receive(:reload).and_wrap_original do |original|
-                reloaded_on_primary << on_primary
-                original.call
-              end
+              issued_after.revoke_previous_refresh_token!
 
-              read_before.revoke_previous_refresh_token!
-
-              expect(reloaded_on_primary).to eq([true])
+              expect(access_token.reload).to be_revoked
             end
 
             it "updates the successor on the primary when writes are otherwise prevented" do
@@ -1745,11 +1741,15 @@ RSpec.describe Doorkeeper::AccessToken do
       expect(token.reload.previous_refresh_token).to eq("")
     end
 
-    it "does not read the record again for a missing previous token without a fallback strategy" do
-      token = FactoryBot.create(:access_token, previous_refresh_token: "vanished")
-      expect(token).not_to receive(:reload)
+    # Only a plain reference is the refresh token itself.
+    it "does not look the previous token up by its hashed form without the plain fallback" do
+      config_is_set(:token_secret_strategy, Doorkeeper::SecretStoring::Sha256Hash)
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: previous.plaintext_refresh_token)
 
       token.revoke_previous_refresh_token!
+
+      expect(previous.reload).not_to be_revoked
     end
 
     it "clears the attribute even when the previous token no longer exists" do
