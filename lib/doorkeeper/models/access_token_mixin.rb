@@ -58,6 +58,26 @@ module Doorkeeper
         find_by(refresh_token: previous_refresh_token)
       end
 
+      # Upgrades a refresh token found through the fallback strategy (see
+      # `SecretStorable`) together with the +previous_refresh_token+ of the
+      # tokens it was exchanged for, which hold its stored value: left at the
+      # old value, they would no longer find it, and the first use of such a
+      # token would leave it unrevoked (see `#revoke_previous_refresh_token!`).
+      def upgrade_fallback_value(instance, attr, plain_secret)
+        return super unless attr == :refresh_token && refresh_token_revoked_on_use?
+
+        matched = instance.public_send(attr)
+        with_primary_role do
+          transaction do
+            super.tap do |upgraded|
+              next unless upgraded
+
+              where(previous_refresh_token: matched).update_all(previous_refresh_token: instance.public_send(attr))
+            end
+          end
+        end
+      end
+
       # Revokes AccessToken records that have not been revoked and associated
       # with the specific Application and Resource Owner.
       #

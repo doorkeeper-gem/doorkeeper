@@ -127,6 +127,38 @@ RSpec.describe "Refresh Token Flow" do
         expect(@token.reload).not_to be_revoked
       end
 
+      # A refresh token exchanged while stored as plain text is upgraded to
+      # its hash when it is presented again after `hash_token_secrets
+      # fallback: :plain` was turned on. The token it was exchanged for has
+      # to follow it, or its first use no longer finds it to revoke it.
+      it "revokes a refresh token exchanged before hashing was enabled once the token it was exchanged for is used" do
+        plain_refresh_token = @token.refresh_token
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: plain_refresh_token,
+        )
+        rotated_access_token = json_response.fetch("access_token")
+
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          use_refresh_token
+          hash_token_secrets fallback: :plain
+        end
+
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: plain_refresh_token,
+        )
+        expect(response).to be_successful
+
+        get "/full_protected_resources", headers: { "HTTP_AUTHORIZATION" => "Bearer #{rotated_access_token}" }
+        expect(response).to be_successful
+
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: plain_refresh_token,
+        )
+        expect(response).to have_http_status(:bad_request)
+        expect(json_response).to include("error" => "invalid_grant")
+      end
+
       # Refresh tokens carry no expiry of their own: expires_in bounds only
       # the access token, so an unused, unrevoked refresh token stays
       # exchangeable no matter how long ago its access token expired.

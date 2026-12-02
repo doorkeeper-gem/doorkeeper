@@ -447,6 +447,34 @@ RSpec.describe Doorkeeper::AccessToken do
             expect(described_class.find_by(refresh_token: plain_refresh_token)).to be_nil
             expect(described_class.find_by(refresh_token: access_token.refresh_token)).not_to be_nil
           end
+
+          # The token it was exchanged for refers to it by its stored value,
+          # and finds it by that value to revoke it on first use.
+          context "when it was exchanged for another token" do
+            let!(:successor) do
+              FactoryBot.create :access_token, previous_refresh_token: plain_refresh_token
+            end
+
+            before do
+              allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(true)
+            end
+
+            it "upgrades the successor's reference with it" do
+              described_class.by_refresh_token(plain_refresh_token)
+
+              expect(successor.reload.previous_refresh_token).to eq(access_token.reload.refresh_token)
+              expect(described_class.by_previous_refresh_token(successor.previous_refresh_token)).to eq(access_token)
+            end
+
+            it "leaves the successor's reference alone when the upgrade was not written" do
+              allow(described_class).to receive(:write_upgraded_secret).and_return(false)
+
+              described_class.by_refresh_token(plain_refresh_token)
+
+              expect(access_token.reload.refresh_token).to eq(plain_refresh_token)
+              expect(successor.reload.previous_refresh_token).to eq(plain_refresh_token)
+            end
+          end
         end
       end
     end
