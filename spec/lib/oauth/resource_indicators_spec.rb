@@ -451,6 +451,15 @@ RSpec.describe "Resource Indicators (RFC 8707)" do
         expect(response).to be_a(Doorkeeper::OAuth::ErrorResponse)
         expect(response.body[:error]).to eq(:invalid_target)
       end
+
+      it "refuses a client that failed to authenticate with invalid_client" do
+        request = Doorkeeper::OAuth::ClientCredentialsRequest.new(Doorkeeper.config, nil, scope: "public")
+
+        response = nil
+        expect { response = request.authorize }.not_to(change { Doorkeeper::AccessToken.count })
+        expect(response.body[:error]).to eq(:invalid_client)
+        expect(response.status).to eq(:unauthorized)
+      end
     end
 
     context "with token reuse enabled" do
