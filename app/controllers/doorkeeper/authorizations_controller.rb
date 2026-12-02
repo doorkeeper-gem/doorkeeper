@@ -6,6 +6,7 @@ module Doorkeeper
                   only: :new,
                   if: -> { Doorkeeper.config.validate_client_before_resource_owner_authentication? }
     before_action :authenticate_resource_owner!
+    before_action :validate_resource_owner, only: :create
 
     def new
       if pre_auth.authorizable?
@@ -40,8 +41,11 @@ module Doorkeeper
 
     private
 
+    # Consent is only skipped for a resource owner: with none, a skipped
+    # consent would issue the response #create refuses (see
+    # #validate_resource_owner), straight from this GET.
     def render_success
-      if skip_authorization? || can_authorize_response?
+      if current_resource_owner && (skip_authorization? || can_authorize_response?)
         redirect_or_render(authorize_response)
       elsif Doorkeeper.configuration.api_only
         render json: pre_auth
@@ -66,6 +70,26 @@ module Doorkeeper
       else
         render :error, locals: { error_response: error_response }, status: error_response.status
       end
+    end
+
+    # `authenticate_resource_owner!` hands the request to the host
+    # application's `resource_owner_authenticator` block, which is expected to
+    # halt the request itself when nobody is signed in. A block that merely
+    # answers nil halts nothing: the library default (no block configured)
+    # logs a warning and answers nil, and so does any block written as a bare
+    # lookup such as `User.find_by(id: session[:user_id])`.
+    #
+    # An authorization granted by nobody is not a grant. The implicit flow
+    # would issue an access token with no resource owner, which is what the
+    # client credentials flow issues to a client that authenticated: here the
+    # caller authenticated neither as a user nor as the client, and would get
+    # that token for any registered client, a confidential one included. With
+    # `reuse_access_token` it would be handed the very token the client
+    # obtained with its secret. So refuse to grant rather than treat "nobody"
+    # as an owner. #new still renders, as it issues nothing; #destroy denies
+    # the request and needs no owner.
+    def validate_resource_owner
+      head :unauthorized unless current_resource_owner
     end
 
     # Refuses the request before resource owner authentication when the
