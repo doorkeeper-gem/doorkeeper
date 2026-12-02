@@ -261,6 +261,17 @@ RSpec.describe Doorkeeper::Request do
         expect { described_class.token_strategy("bogus_grant") }
           .to raise_error(Doorkeeper::Errors::InvalidTokenStrategy)
       end
+
+      # The fallback lookup returns a constant or raises on its own, so this
+      # guard only fires for a lookup that comes back empty-handed.
+      it "raises InvalidTokenStrategy when the fallback lookup yields nothing" do
+        allow(Doorkeeper.config)
+          .to receive(:deprecated_token_grant_types_resolver).and_return(["client_credentials"])
+        allow(described_class).to receive(:build_fallback_strategy_class).and_return(nil)
+
+        expect { described_class.token_strategy("client_credentials") }
+          .to raise_error(Doorkeeper::Errors::InvalidTokenStrategy)
+      end
     end
   end
 end
