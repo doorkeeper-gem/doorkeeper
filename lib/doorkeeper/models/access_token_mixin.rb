@@ -63,6 +63,9 @@ module Doorkeeper
       # exchanged for is still unused (its first use revokes the refresh
       # token): presenting it again counts as reuse.
       #
+      # Read on the primary, which records the exchanges: a lagging read
+      # replica may not have the successor yet.
+      #
       # @param access_token [Doorkeeper::AccessToken]
       #
       # @return [Boolean]
@@ -71,9 +74,11 @@ module Doorkeeper
         period = Doorkeeper.config.refresh_token_transition_period
         return false if period.nil? || access_token.refresh_token.blank? || !refresh_token_revoked_on_use?
 
-        where(previous_refresh_token: access_token.refresh_token.to_s)
-          .where(created_at: ...(Time.now.utc - period))
-          .exists?
+        with_primary_role do
+          where(previous_refresh_token: access_token.refresh_token.to_s)
+            .where(created_at: ...(Time.now.utc - period))
+            .exists?
+        end
       end
 
       # Revokes AccessToken records that have not been revoked and associated
@@ -240,8 +245,7 @@ module Doorkeeper
       #   that is not revoked, false otherwise
       #
       def refresh_token_usable?(access_token)
-        access_token.refresh_token.blank? ||
-          (!access_token.refresh_token_revoked? && !refresh_token_transition_over?(access_token))
+        access_token.refresh_token.blank? || !access_token.refresh_token_revoked?
       end
 
       # Checks whether the token scopes match the scopes from the parameters
@@ -424,7 +428,11 @@ module Doorkeeper
               )
           end
 
-          return access_token if access_token&.reusable?
+          # Nor is a token whose refresh token the refresh_token grant would
+          # refuse once +refresh_token_transition_period+ is over. That takes
+          # a query, so it is asked of the chosen token only, not of every
+          # candidate: a token is issued instead when it fails.
+          return access_token if access_token&.reusable? && !refresh_token_transition_over?(access_token)
         end
 
         create_for(
