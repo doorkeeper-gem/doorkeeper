@@ -7,6 +7,7 @@ User-visible changes worth mentioning.
 
 ## main
 
+- [#1981] Add `enable_secret_rotation` and `rails generate doorkeeper:secret_rotation`: with the option on, client authentication also accepts the secret retained in the new `old_secret` column, evaluating both secrets so that a rotation in progress is not observable in response times.
 - [#PR ID] Description of the change.
 - [#2012] Fix: with refresh tokens revoked on use, the refresh_token grant now reads the presented refresh token again after creating the new token, and refuses the exchange with `invalid_grant` if it was revoked meanwhile (RFC 7009, say), revoking the new token too. Before, such a revocation was followed by a newly issued token nothing revoked. No lock is taken, so exchanges repeated during the transition period still run side by side; the approach was suggested in review by a maintainer.
 
