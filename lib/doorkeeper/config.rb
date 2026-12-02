@@ -514,6 +514,19 @@ module Doorkeeper
     #
     option :force_ssl_in_redirect_uri,      default: !Rails.env.development?
 
+    # Accept http redirect URIs on the loopback interface (127.0.0.0/8, [::1]
+    # and localhost) wherever force_ssl_in_redirect_uri requires https, as
+    # RFC 8252 Section 7.3 allows for native apps: the redirect never leaves
+    # the device. Such a URI passes before force_ssl_in_redirect_uri is
+    # consulted, so a callable given to it is not asked about loopback URIs.
+    # Off by default. Read by the Active Record redirect URI validator: an ORM
+    # extension with its own validator (Sequel's) ignores it until it adds it,
+    # so there a force_ssl_in_redirect_uri block is still needed.
+    #
+    # @see https://datatracker.ietf.org/doc/html/rfc8252#section-7.3
+    #
+    option :allow_http_loopback_redirect_uris, default: false
+
     # Use a custom class for generating the access token.
     # https://doorkeeper.gitbook.io/guides/configuration/other-configurations#custom-access-token-generator
     #

@@ -26,8 +26,8 @@ feature "Client ID Metadata Documents of real clients" do
     end
     config_is_set(:refresh_token_enabled, true)
     config_is_set(:issuer, "http://www.example.com")
-    # As a host serving native clients sets it: https, except for an RFC 8252 loopback listener.
-    config_is_set(:force_ssl_in_redirect_uri, ->(uri) { !Doorkeeper::OAuth::Helpers::URIChecker.loopback_uri?(uri) })
+    # As a host serving native clients sets it: their RFC 8252 loopback listeners take http.
+    config_is_set(:allow_http_loopback_redirect_uris, true)
     default_scopes_exist :public
     config_is_set(:authenticate_resource_owner) { User.first || redirect_to("/sign_in") }
     create_resource_owner
