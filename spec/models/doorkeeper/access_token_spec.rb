@@ -510,6 +510,10 @@ RSpec.describe Doorkeeper::AccessToken do
             it "is revoked on first use of a token issued with its plain value after the upgrade" do
               described_class.by_refresh_token(plain_refresh_token)
               issued_after = FactoryBot.create :access_token, previous_refresh_token: plain_refresh_token
+              # Through the lookup a model can override, like the first one.
+              allow(described_class).to receive(:by_previous_refresh_token).and_call_original
+              expect(described_class).to receive(:by_previous_refresh_token)
+                .with(access_token.reload.refresh_token).and_call_original
 
               issued_after.revoke_previous_refresh_token!
 

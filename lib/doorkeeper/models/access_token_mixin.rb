@@ -765,11 +765,12 @@ module Doorkeeper
     # `.upgrade_fallback_value`). This record can still hold the plain value:
     # read before that upgrade, or issued by a request whose own upgrade lost
     # to a concurrent one. That value is the refresh token itself, so the
-    # previous refresh token is found by its upgraded form.
+    # previous refresh token is found by its upgraded form, through the same
+    # lookup a model can override.
     def old_refresh_token_upgraded
       return unless self.class.fallback_secret_strategy == ::Doorkeeper::SecretStoring::Plain
 
-      self.class.find_by(refresh_token: self.class.secret_strategy.transform_secret(previous_refresh_token))
+      self.class.by_previous_refresh_token(self.class.secret_strategy.transform_secret(previous_refresh_token))
     end
 
     # Generates the refresh token with the configured generator class
