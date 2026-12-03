@@ -190,7 +190,7 @@ module Doorkeeper
       # beyond it. Only when the feature is disabled AND the grant has no
       # stored resources is the `resource` parameter ignored entirely.
       def validate_resource_indicators
-        @grant_resource_indicators = grant&.try(:resource)&.split
+        @grant_resource_indicators = grant.try(:resource)&.split
 
         validator = Doorkeeper.config.resource_indicator_validator
 
