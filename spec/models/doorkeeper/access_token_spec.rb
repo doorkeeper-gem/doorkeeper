@@ -486,6 +486,13 @@ RSpec.describe Doorkeeper::AccessToken do
               expect(described_class.by_previous_refresh_token(successor.previous_refresh_token)).to eq(access_token)
             end
 
+            # The lookup's own conditions select the token, not its successors.
+            it "upgrades the successor's reference when the token is looked up within a scope" do
+              described_class.where(id: access_token.id).by_refresh_token(plain_refresh_token)
+
+              expect(successor.reload.previous_refresh_token).to eq(access_token.reload.refresh_token)
+            end
+
             it "leaves the successor's reference alone when the upgrade was not written" do
               allow(described_class).to receive(:write_upgraded_secret).and_return(false)
 
@@ -520,6 +527,18 @@ RSpec.describe Doorkeeper::AccessToken do
               expect(access_token.reload).to be_revoked
             end
 
+            # Such a reference outlives the fallback: once it is removed, plain
+            # values are no longer found, but this one is the refresh token too.
+            it "is revoked on first use of a token issued with its plain value after the fallback is removed" do
+              described_class.by_refresh_token(plain_refresh_token)
+              issued_after = FactoryBot.create :access_token, previous_refresh_token: plain_refresh_token
+              allow(described_class).to receive(:fallback_secret_strategy).and_return(nil)
+
+              issued_after.revoke_previous_refresh_token!
+
+              expect(access_token.reload).to be_revoked
+            end
+
             it "updates the successor on the primary when writes are otherwise prevented" do
               config_is_set(:enable_multiple_database_roles, true)
 
@@ -533,9 +552,13 @@ RSpec.describe Doorkeeper::AccessToken do
             # Inside a transaction whose caller carries on past the error, the
             # upgrade must not be committed without the successor's update.
             it "keeps the token's plain value when updating the successor fails" do
-              allow(described_class).to receive(:where).and_call_original
-              allow(described_class).to receive(:where).with(previous_refresh_token: plain_refresh_token)
-                .and_raise(ActiveRecord::StatementInvalid, "successor update failed")
+              allow(described_class).to receive(:default_scoped).and_wrap_original do |original, *args, **options|
+                original.call(*args, **options).tap do |scope|
+                  allow(scope).to receive(:where).and_call_original
+                  allow(scope).to receive(:where).with(previous_refresh_token: plain_refresh_token)
+                    .and_raise(ActiveRecord::StatementInvalid, "successor update failed")
+                end
+              end
 
               error = nil
               described_class.transaction do
@@ -1745,15 +1768,12 @@ RSpec.describe Doorkeeper::AccessToken do
       expect(token.reload.previous_refresh_token).to eq("")
     end
 
-    # Only a plain reference is the refresh token itself.
-    it "does not look the previous token up by its hashed form without the plain fallback" do
-      config_is_set(:token_secret_strategy, Doorkeeper::SecretStoring::Sha256Hash)
-      previous = FactoryBot.create(:access_token, use_refresh_token: true)
-      token = FactoryBot.create(:access_token, previous_refresh_token: previous.plaintext_refresh_token)
+    # Unhashed, the upgraded form is the reference itself.
+    it "looks a missing previous token up once when refresh tokens are not hashed" do
+      token = FactoryBot.create(:access_token, previous_refresh_token: "vanished")
+      expect(described_class).to receive(:by_previous_refresh_token).once.and_call_original
 
       token.revoke_previous_refresh_token!
-
-      expect(previous.reload).not_to be_revoked
     end
 
     it "clears the attribute even when the previous token no longer exists" do

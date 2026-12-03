@@ -79,7 +79,9 @@ module Doorkeeper
             super.tap do |upgraded|
               next unless upgraded
 
-              where(previous_refresh_token: matched).update_all(previous_refresh_token: instance.refresh_token)
+              # From the model's default scope rather than the lookup's, whose
+              # conditions select this token and not the ones exchanged for it.
+              default_scoped.where(previous_refresh_token: matched).update_all(previous_refresh_token: instance.refresh_token)
             end
           end
         end
@@ -766,9 +768,10 @@ module Doorkeeper
     # read before that upgrade, or issued by a request whose own upgrade lost
     # to a concurrent one. That value is the refresh token itself, so the
     # previous refresh token is found by its upgraded form, through the same
-    # lookup a model can override.
+    # lookup a model can override. This holds after the fallback is removed
+    # too, which leaves such a reference as it is.
     def old_refresh_token_upgraded
-      return unless self.class.fallback_secret_strategy == ::Doorkeeper::SecretStoring::Plain
+      return if self.class.secret_strategy == ::Doorkeeper::SecretStoring::Plain
 
       self.class.by_previous_refresh_token(self.class.secret_strategy.transform_secret(previous_refresh_token))
     end
