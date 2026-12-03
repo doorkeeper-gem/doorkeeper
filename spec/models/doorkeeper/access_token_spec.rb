@@ -478,11 +478,15 @@ RSpec.describe Doorkeeper::AccessToken do
               allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(true)
             end
 
-            it "upgrades the successor's reference with it" do
+            # Exchanged more than once in the transition period, it has several.
+            it "upgrades every successor's reference with it" do
+              other_successor = FactoryBot.create :access_token, previous_refresh_token: plain_refresh_token
+
               described_class.by_refresh_token(plain_refresh_token)
 
               expect(access_token.reload.refresh_token).not_to eq(plain_refresh_token)
               expect(successor.reload.previous_refresh_token).to eq(access_token.refresh_token)
+              expect(other_successor.reload.previous_refresh_token).to eq(access_token.refresh_token)
               expect(described_class.by_previous_refresh_token(successor.previous_refresh_token)).to eq(access_token)
             end
 
@@ -490,7 +494,8 @@ RSpec.describe Doorkeeper::AccessToken do
             it "upgrades the successor's reference when the token is looked up within a scope" do
               described_class.where(id: access_token.id).by_refresh_token(plain_refresh_token)
 
-              expect(successor.reload.previous_refresh_token).to eq(access_token.reload.refresh_token)
+              expect(access_token.reload.refresh_token).not_to eq(plain_refresh_token)
+              expect(successor.reload.previous_refresh_token).to eq(access_token.refresh_token)
             end
 
             it "leaves the successor's reference alone when the upgrade was not written" do
