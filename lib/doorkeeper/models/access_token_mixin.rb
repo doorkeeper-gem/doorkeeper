@@ -722,12 +722,18 @@ module Doorkeeper
     def revoke_previous_refresh_token!
       return if !self.class.refresh_token_revoked_on_use? || previous_refresh_token.blank?
 
-      old_refresh_token&.revoke_refresh_token
+      # The lookup reads the primary too: the reference is cleared whatever it
+      # finds, so a read replica that has not caught up would leave the
+      # previous refresh token unrevoked for good.
+      revoke_and_clear = lambda do
+        old_refresh_token&.revoke_refresh_token
+        update_attribute(:previous_refresh_token, "")
+      end
 
       if self.class.respond_to?(:with_primary_role)
-        self.class.with_primary_role { update_attribute(:previous_refresh_token, "") }
+        self.class.with_primary_role(&revoke_and_clear)
       else
-        update_attribute(:previous_refresh_token, "")
+        revoke_and_clear.call
       end
     end
 
