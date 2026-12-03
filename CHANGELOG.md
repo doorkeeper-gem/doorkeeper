@@ -7,6 +7,8 @@ User-visible changes worth mentioning.
 
 ## main
 
+- [#1966] Fix: a refresh token stays bound to every resource of the original grant when a token request restricts the access token to a subset (RFC 8707 §2.2). Tracked in a new `refresh_token_resource` column that `rails generate doorkeeper:resource_indicators` now creates; installations that ran the generator on a 6.0 prerelease add it by hand (see the README). `reuse_access_token` only reuses a token whose refresh token is bound to the same resources.
+- [#1967] Fix: introspecting a refresh token reports every resource it is bound to as `aud` (RFC 8707 §2.2), rather than the audience of the access token issued with it.
 - [#PR ID] Description of the change.
 - [#2019] Fix: `previous_refresh_token` is added to `filter_parameters` with the other token parameters, so Active Record no longer logs its value (a refresh token's stored value, plain text unless `hash_token_secrets` is set) in SQL binds or `inspect` output.
 - [#2013] Add the `require_resource_indicator` option (default `false`): with `resource_indicator_validator` set, an authorization request, or a client credentials or password token request, that names no `resource` is refused with `invalid_target` (RFC 8707). Exchanging an authorization code and refreshing a token may still omit it when the grant or the refreshed token has resources, which then apply; one issued without any, before the option was set, has to name a resource.
