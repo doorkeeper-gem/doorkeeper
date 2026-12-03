@@ -536,6 +536,17 @@ module Doorkeeper
     option :access_token_generator,
            default: "Doorkeeper::OAuth::Helpers::UniqueToken"
 
+    # Use a custom class for generating the refresh token, in the same way as
+    # access_token_generator: it is given the same attributes, and its
+    # generate method returns the refresh token's value. Useful, say, to give
+    # refresh tokens a prefix that secret scanners recognize.
+    #
+    # @param refresh_token_generator [String]
+    #   the name of the refresh token generator class
+    #
+    option :refresh_token_generator,
+           default: "Doorkeeper::OAuth::Helpers::UniqueToken"
+
     # Allows additional data to be received when granting access to an Application, and for this
     # additional data to be sent with subsequently generated access tokens. The access grant and
     # access token models will both need to respond to the specified attribute names.

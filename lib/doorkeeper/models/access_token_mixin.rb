@@ -732,9 +732,16 @@ module Doorkeeper
       @old_refresh_token ||= self.class.by_previous_refresh_token(previous_refresh_token)
     end
 
-    # Generates refresh token with UniqueToken generator.
+    # Generates the refresh token with the configured generator class
+    # (see Doorkeeper.config), given the same attributes as the access
+    # token's.
     #
     # @return [String] refresh token value
+    #
+    # @raise [Doorkeeper::Errors::UnableToGenerateToken]
+    #   custom class doesn't implement .generate method
+    # @raise [Doorkeeper::Errors::TokenGeneratorNotFound]
+    #   custom class doesn't exist
     #
     def generate_refresh_token
       # A refresh token issued outside the refresh grant (authorization code,
@@ -751,7 +758,8 @@ module Doorkeeper
       # explicit assignment.
       self[:refresh_token_scopes] = scopes.to_s if self.class.refresh_token_scopes_supported? && !@refresh_token_scopes_assigned
 
-      @raw_refresh_token = UniqueToken.generate
+      @raw_refresh_token = token_generator(Doorkeeper.config.refresh_token_generator)
+        .generate(attributes_for_token_generator)
       secret_strategy.store_secret(self, :refresh_token, @raw_refresh_token)
     end
 
@@ -798,8 +806,7 @@ module Doorkeeper
       end
     end
 
-    def token_generator
-      generator_name = Doorkeeper.config.access_token_generator
+    def token_generator(generator_name = Doorkeeper.config.access_token_generator)
       generator = generator_name.constantize
 
       return generator if generator.respond_to?(:generate)

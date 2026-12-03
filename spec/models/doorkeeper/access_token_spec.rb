@@ -309,6 +309,56 @@ RSpec.describe Doorkeeper::AccessToken do
       expect(token.refresh_token).not_to be_nil
     end
 
+    context "with a custom refresh_token_generator" do
+      module CustomRefreshTokenGenerator
+        def self.generate(opts = {})
+          "custom_refresh_token_#{opts[:application].name}_#{opts[:scopes]}"
+        end
+      end
+
+      before do
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          refresh_token_generator "CustomRefreshTokenGenerator"
+        end
+      end
+
+      it "generates the refresh token with it, given the token's attributes" do
+        token = FactoryBot.create :access_token, use_refresh_token: true, scopes: "public"
+        expect(token.refresh_token).to eq "custom_refresh_token_#{token.application.name}_public"
+      end
+
+      it "leaves the access token to access_token_generator" do
+        token = FactoryBot.create :access_token, use_refresh_token: true
+        expect(token.token).not_to start_with("custom_refresh_token_")
+      end
+    end
+
+    it "raises an error if the refresh token generator does not support generate" do
+      module NoRefreshTokenGenerate
+      end
+
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        refresh_token_generator "NoRefreshTokenGenerate"
+      end
+
+      expect { FactoryBot.create :access_token, use_refresh_token: true }.to(
+        raise_error(Doorkeeper::Errors::UnableToGenerateToken, /NoRefreshTokenGenerate/),
+      )
+    end
+
+    it "raises an error if the refresh token generator does not exist" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        refresh_token_generator "Doorkeeper::NotRealRefresh"
+      end
+
+      expect { FactoryBot.create :access_token, use_refresh_token: true }.to(
+        raise_error(Doorkeeper::Errors::TokenGeneratorNotFound, /NotRealRefresh/),
+      )
+    end
+
     it "is not valid if token exists" do
       token1 = FactoryBot.create :access_token, use_refresh_token: true
       token2 = FactoryBot.create :access_token, use_refresh_token: true
