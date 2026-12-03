@@ -7,6 +7,7 @@ User-visible changes worth mentioning.
 
 ## main
 
+- [#1981] Add `enable_secret_rotation` and `rails generate doorkeeper:secret_rotation`: with the option on, client authentication also accepts the secret retained in the new `old_secret` column, evaluating both secrets so that a rotation in progress is not observable in response times.
 - [#PR ID] Description of the change.
 - [#2013] Add the `require_resource_indicator` option (default `false`): with `resource_indicator_validator` set, an authorization request, or a client credentials or password token request, that names no `resource` is refused with `invalid_target` (RFC 8707). Exchanging an authorization code and refreshing a token may still omit it when the grant or the refreshed token has resources, which then apply; one issued without any, before the option was set, has to name a resource.
 - [#2014] Add `allow_http_loopback_redirect_uris` (default `false`): http redirect URIs on the loopback interface (`127.0.0.0/8`, `[::1]`, `localhost`) are accepted wherever `force_ssl_in_redirect_uri` requires https, as RFC 8252 Section 7.3 allows for native apps, also in client ID metadata documents. They pass before `force_ssl_in_redirect_uri` is consulted, also when it is a callable. `force_ssl_in_redirect_uri` itself is unchanged.
