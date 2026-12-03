@@ -45,7 +45,7 @@ module Doorkeeper
     # consent would issue the response #create refuses (see
     # #validate_resource_owner), straight from this GET.
     def render_success
-      if current_resource_owner && (skip_authorization? || can_authorize_response?)
+      if resource_owner_present? && (skip_authorization? || can_authorize_response?)
         redirect_or_render(authorize_response)
       elsif Doorkeeper.configuration.api_only
         render json: pre_auth
@@ -88,8 +88,11 @@ module Doorkeeper
     # obtained with its secret. So refuse to grant rather than treat "nobody"
     # as an owner. #new still renders, as it issues nothing; #destroy denies
     # the request and needs no owner.
+    #
+    # "Nobody" is whoever would be stored as no owner, not only nil: see
+    # #resource_owner_present?.
     def validate_resource_owner
-      head :unauthorized unless current_resource_owner
+      head :unauthorized unless resource_owner_present?
     end
 
     # Refuses the request before resource owner authentication when the

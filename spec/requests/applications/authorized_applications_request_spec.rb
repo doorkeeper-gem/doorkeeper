@@ -37,6 +37,33 @@ RSpec.describe "Authorized applications endpoint", type: :request do
     end
   end
 
+  # Truthy answers that store no owner scope to the same records nil does.
+  {
+    "a record that was never saved" => proc { User.new },
+    "a null object whose id is nil" => proc { Struct.new(:id).new(nil) },
+    "an empty string" => proc { "" },
+  }.each do |description, answer|
+    context "when the resource owner authenticator answers #{description}" do
+      before do
+        config_is_set(:authenticate_resource_owner, &answer)
+      end
+
+      it "refuses to list applications" do
+        get "/oauth/authorized_applications.json"
+
+        expect(response).to have_http_status(:unauthorized)
+        expect(response.body).to be_empty
+      end
+
+      it "refuses to revoke tokens and leaves them alone" do
+        delete "/oauth/authorized_applications/#{application.id}.json"
+
+        expect(response).to have_http_status(:unauthorized)
+        expect(clientless_owner_token.reload.revoked_at).to be_nil
+      end
+    end
+  end
+
   # The suite resets the configuration before every example, so no block is
   # configured here and Doorkeeper's own default one runs: it warns that the
   # authenticator is not configured and answers nil.
