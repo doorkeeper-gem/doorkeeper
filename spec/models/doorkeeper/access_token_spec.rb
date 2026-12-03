@@ -1606,6 +1606,19 @@ RSpec.describe Doorkeeper::AccessToken do
     end
   end
 
+  describe "#revoke" do
+    it "revokes the refresh token it was exchanged for while unused" do
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: previous.refresh_token)
+
+      token.revoke
+
+      expect(token.reload).to be_revoked
+      expect(previous.reload).to be_revoked
+      expect(token.previous_refresh_token).to eq("")
+    end
+  end
+
   describe "#revoke_previous_refresh_token!" do
     it "does nothing when refresh tokens are not revoked on use" do
       allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(false)

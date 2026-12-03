@@ -703,6 +703,17 @@ module Doorkeeper
       end
     end
 
+    # Revokes the token (see `Models::Revocable#revoke`) and, while it has
+    # not been used, the refresh token it was exchanged for, as its first use
+    # would have: that refresh token stays usable until then, so revoking
+    # only this token would leave it exchangeable.
+    #
+    # @param clock [Time] time object
+    #
+    def revoke(clock = Time)
+      super.tap { revoke_previous_refresh_token! }
+    end
+
     # Revokes token with `:refresh_token` equal to `:previous_refresh_token`
     # and clears `:previous_refresh_token` attribute. Only the refresh token
     # of that record is revoked when
