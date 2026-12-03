@@ -1665,6 +1665,20 @@ RSpec.describe Doorkeeper::AccessToken do
       expect(token.reload.previous_refresh_token).to eq("")
     end
 
+    # The reference is cleared whatever the lookup finds, so a replica that has
+    # not caught up must not answer it. The test database has no reading role:
+    # any query left on it raises.
+    it "finds the previous token on the primary when multiple database roles are enabled" do
+      config_is_set(:enable_multiple_database_roles, true)
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: previous.refresh_token)
+
+      ActiveRecord::Base.connected_to(role: :reading) { token.revoke_previous_refresh_token! }
+
+      expect(previous.reload).to be_revoked
+      expect(token.reload.previous_refresh_token).to eq("")
+    end
+
     # ORM extensions reimplement the model mixins without the multiple database
     # roles support of the ActiveRecord one, so the attribute has to be cleared
     # without `with_primary_role` too.
