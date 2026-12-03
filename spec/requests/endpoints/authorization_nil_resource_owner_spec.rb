@@ -194,4 +194,30 @@ RSpec.describe "Authorization endpoint with no resource owner", type: :request d
       expect(Doorkeeper::AccessToken.last.resource_owner_id).to eq(resource_owner.id)
     end
   end
+
+  # An object of the host application's own, with an id and no `to_key`. It
+  # is somebody, so it is granted, and the token has to be stored as theirs:
+  # stored with no owner, it would be the token the guard above refuses.
+  context "when the resource owner authenticator answers an object with an id that is not a record" do
+    let!(:resource_owner) { FactoryBot.create(:resource_owner) }
+
+    before do
+      config_is_set(:authenticate_resource_owner) { Struct.new(:id).new(User.first.id) }
+    end
+
+    it "issues the implicit access token to that resource owner" do
+      expect { post "/oauth/authorize", params: params }
+        .to change { Doorkeeper::AccessToken.count }.by(1)
+
+      expect(response).to have_http_status(:found)
+      expect(Doorkeeper::AccessToken.last.resource_owner_id).to eq(resource_owner.id)
+    end
+
+    it "issues the authorization code to that resource owner" do
+      expect { post "/oauth/authorize", params: params.merge(response_type: "code") }
+        .to change { Doorkeeper::AccessGrant.count }.by(1)
+
+      expect(Doorkeeper::AccessGrant.last.resource_owner_id).to eq(resource_owner.id)
+    end
+  end
 end

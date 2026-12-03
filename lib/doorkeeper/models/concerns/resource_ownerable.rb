@@ -28,14 +28,21 @@ module Doorkeeper
         # Backward compatible way to retrieve resource owner itself (if
         # polymorphic association enabled) or just it's ID.
         #
-        # @param resource_owner [ActiveRecord::Base, Integer]
+        # The ID is the owner's own +id+ whenever it has one, and the owner
+        # itself otherwise (a bare ID). An owner need not be a record to
+        # have one: the authorization code flow stores +resource_owner.id+
+        # for any object, so an object that answers +id+ without being a
+        # record (no +to_key+) is stored and looked up by that same ID here,
+        # rather than handed to the column as it is, which stores no owner.
+        #
+        # @param resource_owner [#id, Integer]
         #   resource owner
         #
         # @return [ActiveRecord::Base, Integer]
         #   instance of Resource Owner or it's ID
         #
         def resource_owner_id_for(resource_owner)
-          if resource_owner.respond_to?(:to_key)
+          if resource_owner.respond_to?(:id)
             resource_owner.id
           else
             resource_owner
