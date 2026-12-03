@@ -63,6 +63,30 @@ if DOORKEEPER_ORM == :active_record
       end
     end
 
+    describe "strict loading opt-out" do
+      # `strict_loading_by_default` arrived in Rails 6.1. The mixins only
+      # switch it off where ActiveRecord has it, so including one into a model
+      # of an older ActiveRecord must not call a writer that is not there.
+      %w[Application AccessGrant AccessToken].each do |mixin_name|
+        it "leaves strict_loading_by_default alone in #{mixin_name} when ActiveRecord lacks it" do
+          model = Class.new(ApplicationRecord)
+          allow(model).to receive(:respond_to?).and_call_original
+          allow(model).to receive(:respond_to?).with(:strict_loading_by_default).and_return(false)
+          expect(model).not_to receive(:strict_loading_by_default=)
+
+          model.include(Doorkeeper::Orm::ActiveRecord::Mixins.const_get(mixin_name))
+        end
+
+        it "switches strict_loading_by_default off in #{mixin_name}" do
+          model = Class.new(ApplicationRecord) { self.strict_loading_by_default = true }
+
+          model.include(Doorkeeper::Orm::ActiveRecord::Mixins.const_get(mixin_name))
+
+          expect(model.strict_loading_by_default).to be(false)
+        end
+      end
+    end
+
     describe "STI (Single Table Inheritance) support" do
       # Ensure STI subclasses inherit the model concerns through the standard
       # Ruby ancestor chain — the parent class includes the Mixin (and thus the
