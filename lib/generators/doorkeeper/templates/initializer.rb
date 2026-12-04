@@ -153,6 +153,13 @@ Doorkeeper.configure do
   #
   # access_token_generator '::Doorkeeper::JWT'
 
+  # Use a custom class for generating the refresh token. It is given the same
+  # attributes as access_token_generator's class, and its generate method
+  # returns the refresh token's value (to add a prefix that secret scanners
+  # recognize, say). Defaults to Doorkeeper::OAuth::Helpers::UniqueToken.
+  #
+  # refresh_token_generator '::MyApp::RefreshTokenGenerator'
+
   # The controller +Doorkeeper::ApplicationController+ inherits from.
   # Defaults to +ActionController::Base+ unless +api_only+ is set, which changes the default to
   # +ActionController::API+. The return value of this option must be a stringified class name.

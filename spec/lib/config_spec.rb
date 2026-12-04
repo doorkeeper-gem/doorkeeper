@@ -1408,6 +1408,22 @@ RSpec.describe Doorkeeper::Config do
     end
   end
 
+  describe "refresh_token_generator" do
+    it "is 'Doorkeeper::OAuth::Helpers::UniqueToken' by default" do
+      expect(Doorkeeper.configuration.refresh_token_generator).to(
+        eq("Doorkeeper::OAuth::Helpers::UniqueToken"),
+      )
+    end
+
+    it "can change the value" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        refresh_token_generator "Example"
+      end
+      expect(config.refresh_token_generator).to eq("Example")
+    end
+  end
+
   describe "custom_access_token_attributes" do
     it "is '[]' by default" do
       expect(Doorkeeper.configuration.custom_access_token_attributes).to(eq([]))
