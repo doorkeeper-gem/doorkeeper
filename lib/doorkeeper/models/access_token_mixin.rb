@@ -95,10 +95,15 @@ module Doorkeeper
       # from it refers to it by that value, which the concurrent upgrade's
       # update of the successors could not reach. That write has committed by
       # now, since this one waited for its row lock before finding nothing to
-      # write. After any other change, the instance keeps the matched value.
+      # write. The token's row is read with a lock, which sees that write
+      # even where a plain read sees the surrounding transaction's earlier
+      # snapshot (MySQL's REPEATABLE READ). After any other change, the
+      # instance keeps the matched value. Spelled without `pick`, which the
+      # gemspec's Rails floor predates.
       def adopt_concurrent_upgrade(instance, plain_secret)
         upgraded = secret_strategy.transform_secret(plain_secret)
-        return unless default_scoped.exists?(refresh_token: upgraded)
+        row = default_scoped.lock.where(primary_key => [instance.id])
+        return unless row.pluck(:refresh_token).first == upgraded # rubocop:disable Rails/Pick
 
         restore_matched_secret(instance, :refresh_token, upgraded)
       end
@@ -778,16 +783,17 @@ module Doorkeeper
     # upgraded together with the +previous_refresh_token+ of the records it
     # was exchanged for (see `.upgrade_fallback_value`). This record may have
     # been read before that, still holding the old value: read the reference
-    # again on the primary, and if it changed, look the previous refresh
-    # token up by it, through the same lookup a model can override. Only
-    # with a fallback strategy, without which nothing is upgraded.
+    # again, and if it changed, look the previous refresh token up by it,
+    # through the same lookup a model can override. Both on the primary,
+    # which a replica may not have caught up with. Only with a fallback
+    # strategy, without which nothing is upgraded.
     def old_refresh_token_upgraded
       return unless self.class.fallback_secret_strategy
 
-      stored = on_primary_role { stored_previous_refresh_token }
-      return if stored.blank? || stored == previous_refresh_token
-
-      self.class.by_previous_refresh_token(stored)
+      on_primary_role do
+        stored = stored_previous_refresh_token
+        self.class.by_previous_refresh_token(stored) unless stored.blank? || stored == previous_refresh_token
+      end
     end
 
     # The reference as the row holds it now, or nil once the row is gone.

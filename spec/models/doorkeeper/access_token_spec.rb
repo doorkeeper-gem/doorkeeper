@@ -438,6 +438,17 @@ RSpec.describe Doorkeeper::AccessToken do
             expect(found.refresh_token).to eq(access_token.reload.refresh_token)
             expect(found).not_to be_changed
           end
+
+          it "keeps the matched value after losing to another change" do
+            allow(described_class).to receive(:write_upgraded_secret) do |instance|
+              described_class.where(id: instance.id).update_all(refresh_token: "replaced")
+              false
+            end
+
+            found = described_class.by_refresh_token(plain_refresh_token)
+
+            expect(found.refresh_token).to eq(stored_before)
+          end
         end
 
         before do
@@ -515,6 +526,29 @@ RSpec.describe Doorkeeper::AccessToken do
 
             it_behaves_like "a link to the token kept across its upgrade"
 
+            # A plain read can see an earlier snapshot of the surrounding
+            # transaction, from before the concurrent upgrade (MySQL's
+            # REPEATABLE READ). SQLite has no locking reads to show it.
+            it "checks for a concurrent upgrade with a locking read" do
+              allow(described_class).to receive(:write_upgraded_secret) do |instance, attr|
+                described_class.where(id: instance.id).update_all(attr => instance.read_attribute(attr))
+                false
+              end
+              checks = []
+              allow(described_class).to receive(:default_scoped).and_wrap_original do |original, *args, **options|
+                original.call(*args, **options).extending do
+                  define_method(:pluck) do |*columns|
+                    checks << lock_value
+                    super(*columns)
+                  end
+                end
+              end
+
+              described_class.by_refresh_token(plain_refresh_token)
+
+              expect(checks).to eq([true])
+            end
+
             # Exchanged more than once in the transition period, it has several.
             it "upgrades every successor's reference with it" do
               other_successor = FactoryBot.create :access_token, previous_refresh_token: plain_refresh_token
@@ -544,7 +578,7 @@ RSpec.describe Doorkeeper::AccessToken do
               expect(successor.reload.previous_refresh_token).to eq(plain_refresh_token)
             end
 
-            it "reads a successor's reference again on the primary" do
+            it "reads a successor's reference again, and looks it up, on the primary" do
               read_before = described_class.find(successor.id)
               described_class.by_refresh_token(plain_refresh_token)
               on_primary = false
@@ -559,12 +593,20 @@ RSpec.describe Doorkeeper::AccessToken do
               end
               reads = []
               subscriber = ->(*, payload) { reads << on_primary if payload[:sql].include?('"previous_refresh_token" FROM') }
+              lookups = []
+              allow(described_class).to receive(:by_previous_refresh_token).and_wrap_original do |original, *args|
+                lookups << on_primary
+                original.call(*args)
+              end
 
               ActiveSupport::Notifications.subscribed(subscriber, "sql.active_record") do
                 read_before.revoke_previous_refresh_token!
               end
 
               expect(reads).to eq([true])
+              # The first lookup, by the reference as read, and the second.
+              expect(lookups.size).to eq(2)
+              expect(lookups.last).to be(true)
               expect(access_token.reload).to be_revoked
             end
 
