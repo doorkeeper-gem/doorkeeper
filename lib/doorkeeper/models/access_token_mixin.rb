@@ -703,6 +703,21 @@ module Doorkeeper
       end
     end
 
+    # Revokes the token (see `Models::Revocable#revoke`) and, while it has
+    # not been used, the refresh token it was exchanged for, as its first use
+    # would have: that refresh token stays usable until then, so revoking
+    # only this token would leave it exchangeable.
+    #
+    # The refresh token is revoked at once, also when the clock gives a later
+    # time for this token: the reference to it is cleared now, so a first use
+    # of this token before then would no longer revoke it.
+    #
+    # @param clock [Time] time object
+    #
+    def revoke(clock = Time)
+      super.tap { revoke_previous_refresh_token! }
+    end
+
     # Revokes token with `:refresh_token` equal to `:previous_refresh_token`
     # and clears `:previous_refresh_token` attribute. Only the refresh token
     # of that record is revoked when
@@ -711,12 +726,18 @@ module Doorkeeper
     def revoke_previous_refresh_token!
       return if !self.class.refresh_token_revoked_on_use? || previous_refresh_token.blank?
 
-      old_refresh_token&.revoke_refresh_token
+      # The lookup reads the primary too: the reference is cleared whatever it
+      # finds, so a read replica that has not caught up would leave the
+      # previous refresh token unrevoked for good.
+      revoke_and_clear = lambda do
+        old_refresh_token&.revoke_refresh_token
+        update_attribute(:previous_refresh_token, "")
+      end
 
       if self.class.respond_to?(:with_primary_role)
-        self.class.with_primary_role { update_attribute(:previous_refresh_token, "") }
+        self.class.with_primary_role(&revoke_and_clear)
       else
-        update_attribute(:previous_refresh_token, "")
+        revoke_and_clear.call
       end
     end
 

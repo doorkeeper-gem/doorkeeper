@@ -1606,6 +1606,31 @@ RSpec.describe Doorkeeper::AccessToken do
     end
   end
 
+  describe "#revoke" do
+    it "revokes the refresh token it was exchanged for while unused" do
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: previous.refresh_token)
+
+      token.revoke
+
+      expect(token.reload).to be_revoked
+      expect(previous.reload).to be_revoked
+      expect(token.previous_refresh_token).to eq("")
+    end
+
+    # The reference is cleared at once, so the first use of this token before
+    # its own revocation time would no longer reach the previous one.
+    it "revokes the refresh token it was exchanged for at once when this one is revoked for a later time" do
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: previous.refresh_token)
+
+      token.revoke(class_double(Time, now: 1.day.from_now))
+
+      expect(token.reload).not_to be_revoked
+      expect(previous.reload).to be_revoked
+    end
+  end
+
   describe "#revoke_previous_refresh_token!" do
     it "does nothing when refresh tokens are not revoked on use" do
       allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(false)
@@ -1649,6 +1674,20 @@ RSpec.describe Doorkeeper::AccessToken do
 
       token.revoke_previous_refresh_token!
 
+      expect(token.reload.previous_refresh_token).to eq("")
+    end
+
+    # The reference is cleared whatever the lookup finds, so a replica that has
+    # not caught up must not answer it. The test database has no reading role:
+    # any query left on it raises.
+    it "finds the previous token on the primary when multiple database roles are enabled" do
+      config_is_set(:enable_multiple_database_roles, true)
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: previous.refresh_token)
+
+      ActiveRecord::Base.connected_to(role: :reading) { token.revoke_previous_refresh_token! }
+
+      expect(previous.reload).to be_revoked
       expect(token.reload.previous_refresh_token).to eq("")
     end
 

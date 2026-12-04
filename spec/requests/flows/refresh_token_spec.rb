@@ -127,6 +127,31 @@ RSpec.describe "Refresh Token Flow" do
         expect(@token.reload).not_to be_revoked
       end
 
+      # Until the rotated access token is first used, the previous refresh
+      # token stays usable; revoking the rotated one ends that too.
+      [
+        ["its access token", "access_token", nil],
+        ["its refresh token", "refresh_token", "refresh_token"],
+      ].each do |presented, key, hint|
+        it "refuses the previous refresh token once the rotated one is revoked through #{presented}" do
+          post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+            client: @client, refresh_token: @token.refresh_token,
+          )
+          rotated = json_response.fetch(key)
+
+          post revocation_token_endpoint_url,
+               params: { token: rotated, token_type_hint: hint }.compact,
+               headers: { "HTTP_AUTHORIZATION" => ActionController::HttpAuthentication::Basic.encode_credentials(@client.uid, @client.secret) }
+          expect(response).to be_successful
+
+          post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+            client: @client, refresh_token: @token.refresh_token,
+          )
+          expect(response).to have_http_status(:bad_request)
+          expect(json_response).to include("error" => "invalid_grant")
+        end
+      end
+
       # Refresh tokens carry no expiry of their own: expires_in bounds only
       # the access token, so an unused, unrevoked refresh token stays
       # exchangeable no matter how long ago its access token expired.
