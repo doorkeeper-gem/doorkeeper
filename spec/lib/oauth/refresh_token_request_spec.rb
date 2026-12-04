@@ -428,6 +428,56 @@ RSpec.describe Doorkeeper::OAuth::RefreshTokenRequest do
       expect { request.authorize }.to raise_error(Doorkeeper::Errors::InvalidGrantReuse)
       expect(request.access_token.reload).to be_revoked
     end
+
+    context "with a transition period" do
+      before { config_is_set(:refresh_token_transition_period, 60) }
+
+      let(:repeated) { described_class.new(server, refresh_token, credentials) }
+
+      it "repeats an exchange within it" do
+        request.authorize
+
+        Timecop.freeze(Time.now.utc + 59) do
+          expect { repeated.authorize }.to change { client.reload.access_tokens.count }.by(1)
+        end
+      end
+
+      it "refuses an exchange repeated after it as a reuse" do
+        request.authorize
+
+        Timecop.freeze(Time.now.utc + 61) do
+          expect { repeated.authorize }.to raise_error(Doorkeeper::Errors::InvalidGrantReuse)
+        end
+      end
+
+      it "refuses nothing on a first exchange, however old the refresh token" do
+        refresh_token # issued now, exchanged an hour later
+
+        Timecop.freeze(Time.now.utc + 3600) do
+          expect { request.authorize }.to change { client.reload.access_tokens.count }.by(1)
+        end
+      end
+    end
+
+    context "without a transition period" do
+      # ORM extensions ship their own access token models, which may not
+      # have it.
+      it "never asks the access token model about one" do
+        expect(Doorkeeper::AccessToken).not_to receive(:refresh_token_transition_over?)
+
+        request.authorize
+      end
+
+      it "repeats an exchange however long after it" do
+        request.authorize
+
+        Timecop.freeze(Time.now.utc + 3600) do
+          expect do
+            described_class.new(server, refresh_token, credentials).authorize
+          end.to change { client.reload.access_tokens.count }.by(1)
+        end
+      end
+    end
   end
 
   context "with clientless access tokens" do

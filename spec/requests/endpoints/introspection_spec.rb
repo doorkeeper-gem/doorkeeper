@@ -127,6 +127,51 @@ RSpec.describe "Introspection endpoint" do
     end
   end
 
+  # With refresh_token_transition_period, an exchanged refresh token whose
+  # successor is still unused is refused by the token endpoint once the
+  # period is over, so introspection reports it inactive from then on.
+  context "when introspecting an exchanged refresh token with a transition period" do
+    before do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        use_refresh_token
+        refresh_token_transition_period 60
+      end
+      allow(Doorkeeper::AccessToken).to receive(:refresh_token_revoked_on_use?).and_return(true)
+    end
+
+    around { |example| Timecop.freeze { example.run } }
+
+    let(:old_token) { FactoryBot.create(:access_token, application: client, use_refresh_token: true) }
+
+    [
+      [59, true, :ok],
+      [61, false, :bad_request],
+    ].each do |exchanged_ago, active, token_endpoint_status|
+      it "reports active: #{active} #{exchanged_ago} seconds after the exchange, as the token endpoint agrees" do
+        FactoryBot.create(
+          :access_token,
+          application: client,
+          use_refresh_token: true,
+          previous_refresh_token: old_token.refresh_token,
+          created_at: Time.now.utc - exchanged_ago,
+        )
+
+        post introspection_endpoint_url,
+             params: { token: old_token.refresh_token },
+             headers: { "HTTP_AUTHORIZATION" => basic_auth_header_for_client(client) }
+
+        expect(response).to be_successful
+        expect(json_response).to include("active" => active)
+
+        post refresh_token_endpoint_url,
+             params: refresh_token_endpoint_params(client: client, refresh_token: old_token.refresh_token)
+
+        expect(response).to have_http_status(token_endpoint_status)
+      end
+    end
+  end
+
   it "rejects the request when it uses more than one client authentication method (RFC 6749 §2.3)" do
     post introspection_endpoint_url,
          params: {
