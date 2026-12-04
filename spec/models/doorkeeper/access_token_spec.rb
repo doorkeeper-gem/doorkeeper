@@ -439,6 +439,17 @@ RSpec.describe Doorkeeper::AccessToken do
             expect(found).not_to be_changed
           end
 
+          it "keeps the matched value when its row is gone" do
+            allow(described_class).to receive(:write_upgraded_secret) do |instance|
+              described_class.where(id: instance.id).delete_all
+              false
+            end
+
+            found = described_class.by_refresh_token(plain_refresh_token)
+
+            expect(found.refresh_token).to eq(stored_before)
+          end
+
           it "keeps the matched value after losing to another change" do
             allow(described_class).to receive(:write_upgraded_secret) do |instance|
               described_class.where(id: instance.id).update_all(refresh_token: "replaced")
