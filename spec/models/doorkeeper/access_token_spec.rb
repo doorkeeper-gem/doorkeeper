@@ -1617,6 +1617,18 @@ RSpec.describe Doorkeeper::AccessToken do
       expect(previous.reload).to be_revoked
       expect(token.previous_refresh_token).to eq("")
     end
+
+    # The reference is cleared at once, so the first use of this token before
+    # its own revocation time would no longer reach the previous one.
+    it "revokes the refresh token it was exchanged for at once when this one is revoked for a later time" do
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: previous.refresh_token)
+
+      token.revoke(class_double(Time, now: 1.day.from_now))
+
+      expect(token.reload).not_to be_revoked
+      expect(previous.reload).to be_revoked
+    end
   end
 
   describe "#revoke_previous_refresh_token!" do
