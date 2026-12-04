@@ -708,6 +708,10 @@ module Doorkeeper
     # would have: that refresh token stays usable until then, so revoking
     # only this token would leave it exchangeable.
     #
+    # The refresh token is revoked at once, also when the clock gives a later
+    # time for this token: the reference to it is cleared now, so a first use
+    # of this token before then would no longer revoke it.
+    #
     # @param clock [Time] time object
     #
     def revoke(clock = Time)
