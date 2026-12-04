@@ -34,6 +34,9 @@ module Doorkeeper
         # for any object, so an object that answers +id+ without being a
         # record (no +to_key+) is stored and looked up by that same ID here,
         # rather than handed to the column as it is, which stores no owner.
+        # A model that answers +to_key+ is still asked for its +id+ even when
+        # it has none, so that it raises rather than being stored as a bare
+        # ID with no owner.
         #
         # @param resource_owner [#id, Integer]
         #   resource owner
@@ -42,7 +45,7 @@ module Doorkeeper
         #   instance of Resource Owner or it's ID
         #
         def resource_owner_id_for(resource_owner)
-          if resource_owner.respond_to?(:id)
+          if resource_owner.respond_to?(:id) || resource_owner.respond_to?(:to_key)
             resource_owner.id
           else
             resource_owner

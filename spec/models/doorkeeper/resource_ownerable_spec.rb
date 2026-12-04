@@ -61,4 +61,33 @@ RSpec.describe Doorkeeper::Models::ResourceOwnerable do
       end
     end
   end
+
+  # An ActiveModel object with no `id` attribute answers `to_key` but not `id`.
+  # It has no ID to store, so it must not be handed to the column as a bare ID
+  # (which would store a token with no resource owner).
+  context "when the resource owner is an ActiveModel object without an id" do
+    let(:resource_owner) do
+      Class.new do
+        include ActiveModel::Model
+
+        def self.name
+          "OwnerWithoutId"
+        end
+      end.new
+    end
+
+    it "raises instead of storing an access token with no resource owner" do
+      expect do
+        Doorkeeper::AccessToken.find_or_create_for(
+          application: application,
+          resource_owner: resource_owner,
+          scopes: scopes,
+          expires_in: 2.hours,
+          use_refresh_token: false,
+        )
+      end.to raise_error(NoMethodError, /\bid\b/)
+
+      expect(Doorkeeper::AccessToken.where(application: application, resource_owner_id: nil)).to be_empty
+    end
+  end
 end
