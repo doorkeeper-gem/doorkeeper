@@ -97,15 +97,16 @@ module Doorkeeper
       # now, since this one waited for its row lock before finding nothing to
       # write. The token's row is read with a lock, which sees that write
       # even where a plain read sees the surrounding transaction's earlier
-      # snapshot (MySQL's REPEATABLE READ). After any other change, the
-      # instance keeps the matched value. Spelled without `pick`, which the
-      # gemspec's Rails floor predates.
+      # snapshot (MySQL's REPEATABLE READ), and compared the way the
+      # strategy compares secrets. After any other change, or once the row
+      # is gone, the instance keeps the matched value. Spelled without
+      # `pick`, which the gemspec's Rails floor predates.
       def adopt_concurrent_upgrade(instance, plain_secret)
-        upgraded = secret_strategy.transform_secret(plain_secret)
         row = default_scoped.lock.where(primary_key => [instance.id])
-        return unless row.pluck(:refresh_token).first == upgraded # rubocop:disable Rails/Pick
+        stored = row.pluck(:refresh_token).first # rubocop:disable Rails/Pick
+        return unless stored && secret_strategy.secret_matches?(plain_secret, stored)
 
-        restore_matched_secret(instance, :refresh_token, upgraded)
+        restore_matched_secret(instance, :refresh_token, stored)
       end
       private :adopt_concurrent_upgrade
 
