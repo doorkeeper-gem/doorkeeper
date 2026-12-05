@@ -58,6 +58,58 @@ module Doorkeeper
         find_by(refresh_token: previous_refresh_token)
       end
 
+      # Upgrades a refresh token found through the fallback strategy (see
+      # `SecretStorable`) together with the +previous_refresh_token+ of the
+      # tokens it was exchanged for, which hold its stored value: left at the
+      # old value, they would no longer find it, and the first use of such a
+      # token would leave it unrevoked (see `#revoke_previous_refresh_token!`).
+      #
+      # A blank stored value is no refresh token: tokens without a
+      # predecessor hold a blank +previous_refresh_token+ too.
+      def upgrade_fallback_value(instance, attr, plain_secret)
+        return super unless attr == :refresh_token
+
+        matched = instance.refresh_token
+        return super if matched.blank? || !refresh_token_revoked_on_use?
+
+        with_primary_role do
+          # A savepoint of its own, so that a failing successor update rolls
+          # back the upgrade too inside a surrounding transaction.
+          transaction(requires_new: true) do
+            super.tap do |upgraded|
+              # From the model's default scope rather than the lookup's, whose
+              # conditions select this token and not the ones exchanged for it.
+              if upgraded
+                default_scoped.where(previous_refresh_token: matched).update_all(previous_refresh_token: instance.refresh_token)
+              else
+                adopt_concurrent_upgrade(instance, plain_secret)
+              end
+            end
+          end
+        end
+      end
+
+      # The upgrade was not written because the row no longer held the
+      # matched value. When a concurrent upgrade of the same refresh token
+      # wrote it, the instance takes the value now stored: a token issued
+      # from it refers to it by that value, which the concurrent upgrade's
+      # update of the successors could not reach. That write has committed by
+      # now, since this one waited for its row lock before finding nothing to
+      # write. The token's row is read with a lock, which sees that write
+      # even where a plain read sees the surrounding transaction's earlier
+      # snapshot (MySQL's REPEATABLE READ), and compared the way the
+      # strategy compares secrets. After any other change, or once the row
+      # is gone, the instance keeps the matched value. Spelled without
+      # `pick`, which the gemspec's Rails floor predates.
+      def adopt_concurrent_upgrade(instance, plain_secret)
+        row = default_scoped.lock.where(primary_key => [instance.id])
+        stored = row.pluck(:refresh_token).first # rubocop:disable Rails/Pick
+        return unless stored && secret_strategy.secret_matches?(plain_secret, stored)
+
+        restore_matched_secret(instance, :refresh_token, stored)
+      end
+      private :adopt_concurrent_upgrade
+
       # Revokes AccessToken records that have not been revoked and associated
       # with the specific Application and Resource Owner.
       #
@@ -711,13 +763,9 @@ module Doorkeeper
     def revoke_previous_refresh_token!
       return if !self.class.refresh_token_revoked_on_use? || previous_refresh_token.blank?
 
-      old_refresh_token&.revoke_refresh_token
+      (old_refresh_token || old_refresh_token_upgraded)&.revoke_refresh_token
 
-      if self.class.respond_to?(:with_primary_role)
-        self.class.with_primary_role { update_attribute(:previous_refresh_token, "") }
-      else
-        update_attribute(:previous_refresh_token, "")
-      end
+      on_primary_role { update_attribute(:previous_refresh_token, "") }
     end
 
     private
@@ -730,6 +778,42 @@ module Doorkeeper
     #
     def old_refresh_token
       @old_refresh_token ||= self.class.by_previous_refresh_token(previous_refresh_token)
+    end
+
+    # A previous refresh token found through the fallback strategy is
+    # upgraded together with the +previous_refresh_token+ of the records it
+    # was exchanged for (see `.upgrade_fallback_value`). This record may have
+    # been read before that, still holding the old value: read the reference
+    # again, and if it changed, look the previous refresh token up by it,
+    # through the same lookup a model can override. Both on the primary,
+    # which a replica may not have caught up with. Only with a fallback
+    # strategy, without which nothing is upgraded.
+    def old_refresh_token_upgraded
+      return unless self.class.fallback_secret_strategy
+
+      on_primary_role do
+        stored = stored_previous_refresh_token
+        self.class.by_previous_refresh_token(stored) unless stored.blank? || stored == previous_refresh_token
+      end
+    end
+
+    # The reference as the row holds it now, or nil once the row is gone.
+    # Only that column is read, so the rest of the record stays as the
+    # caller has it. A list of one key value matches a composite primary
+    # key's tuple as well as a single key's value. Spelled without `pick`,
+    # which the gemspec's Rails floor predates.
+    def stored_previous_refresh_token
+      row = self.class.unscoped.where(self.class.primary_key => [id])
+      row.pluck(:previous_refresh_token).first # rubocop:disable Rails/Pick
+    end
+
+    # Runs the block on the primary database when the model supports
+    # multiple database roles. ORM extensions reimplement the model mixins
+    # without that support.
+    def on_primary_role(&block)
+      return yield unless self.class.respond_to?(:with_primary_role)
+
+      self.class.with_primary_role(&block)
     end
 
     # Generates the refresh token with the configured generator class
