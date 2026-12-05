@@ -589,24 +589,32 @@ RSpec.describe Doorkeeper::AccessToken do
               expect(successor.reload.previous_refresh_token).to eq(plain_refresh_token)
             end
 
+            # Answers whether the code runs inside `with_primary_role`.
+            def track_primary_role
+              role = { primary: false }
+              allow(described_class).to receive(:with_primary_role).and_wrap_original do |original, &block|
+                original.call do
+                  was = role[:primary]
+                  role[:primary] = true
+                  block.call
+                ensure
+                  role[:primary] = was
+                end
+              end
+              -> { role[:primary] }
+            end
+
             it "reads a successor's reference again, and looks it up, on the primary" do
               read_before = described_class.find(successor.id)
               described_class.by_refresh_token(plain_refresh_token)
-              on_primary = false
-              allow(described_class).to receive(:with_primary_role).and_wrap_original do |original, &block|
-                original.call do
-                  was = on_primary
-                  on_primary = true
-                  block.call
-                ensure
-                  on_primary = was
-                end
-              end
+              on_primary = track_primary_role
               reads = []
-              subscriber = ->(*, payload) { reads << on_primary if payload[:sql].include?('"previous_refresh_token" FROM') }
+              subscriber = lambda do |*, payload|
+                reads << on_primary.call if payload[:sql].include?('"previous_refresh_token" FROM')
+              end
               lookups = []
               allow(described_class).to receive(:by_previous_refresh_token).and_wrap_original do |original, *args|
-                lookups << on_primary
+                lookups << on_primary.call
                 original.call(*args)
               end
 
@@ -618,6 +626,20 @@ RSpec.describe Doorkeeper::AccessToken do
               # The first lookup, by the reference as read, and the second.
               expect(lookups.size).to eq(2)
               expect(lookups.last).to be(true)
+              expect(access_token.reload).to be_revoked
+            end
+
+            it "looks an unchanged reference up again on the primary after a miss" do
+              described_class.by_refresh_token(plain_refresh_token)
+              read_after = described_class.find(successor.id)
+              on_primary = track_primary_role
+              # A replica that has not caught up with the upgrade misses it.
+              allow(described_class).to receive(:by_previous_refresh_token).and_wrap_original do |original, *args|
+                original.call(*args) if on_primary.call
+              end
+
+              read_after.revoke_previous_refresh_token!
+
               expect(access_token.reload).to be_revoked
             end
 

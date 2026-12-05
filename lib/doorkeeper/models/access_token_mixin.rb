@@ -783,17 +783,18 @@ module Doorkeeper
     # A previous refresh token found through the fallback strategy is
     # upgraded together with the +previous_refresh_token+ of the records it
     # was exchanged for (see `.upgrade_fallback_value`). This record may have
-    # been read before that, still holding the old value: read the reference
-    # again, and if it changed, look the previous refresh token up by it,
-    # through the same lookup a model can override. Both on the primary,
-    # which a replica may not have caught up with. Only with a fallback
-    # strategy, without which nothing is upgraded.
+    # been read before that, still holding the old value, or the first
+    # lookup may have run on a replica that has not caught up with the
+    # upgrade: read the reference again and look the previous refresh token
+    # up by it, through the same lookup a model can override, both on the
+    # primary. Only with a fallback strategy, without which nothing is
+    # upgraded.
     def old_refresh_token_upgraded
       return unless self.class.fallback_secret_strategy
 
       on_primary_role do
         stored = stored_previous_refresh_token
-        self.class.by_previous_refresh_token(stored) unless stored.blank? || stored == previous_refresh_token
+        self.class.by_previous_refresh_token(stored) if stored.present?
       end
     end
 
