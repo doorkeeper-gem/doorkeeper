@@ -25,7 +25,6 @@ RSpec.describe "Authorization Server Metadata endpoint" do
     expect(json_response).to have_key("token_endpoint")
     expect(json_response).to have_key("revocation_endpoint")
     expect(json_response).to have_key("introspection_endpoint")
-    expect(json_response).to have_key("userinfo_endpoint")
     expect(json_response).to have_key("scopes_supported")
     expect(json_response).to have_key("response_types_supported")
     expect(json_response).to have_key("response_modes_supported")
@@ -34,10 +33,6 @@ RSpec.describe "Authorization Server Metadata endpoint" do
     expect(json_response).to have_key("code_challenge_methods_supported")
 
     expect(json_response["issuer"]).to be_a(String)
-
-    # userinfo_endpoint is intentionally null for backwards compatibility; it is
-    # meant to be populated through custom_metadata (e.g. by an OIDC extension).
-    expect(json_response["userinfo_endpoint"]).to be_nil
 
     expect(json_response["scopes_supported"]).to be_a(Array)
     expect(json_response["response_types_supported"]).to be_a(Array)
@@ -61,6 +56,12 @@ RSpec.describe "Authorization Server Metadata endpoint" do
     get "/.well-known/oauth-authorization-server"
 
     expect(json_response).not_to have_key("code_challenge_methods_supported")
+  end
+
+  it "omits userinfo_endpoint when none is configured" do
+    get "/.well-known/oauth-authorization-server"
+
+    expect(json_response).not_to have_key("userinfo_endpoint")
   end
 
   it "omits client authentication methods that are not registered" do
