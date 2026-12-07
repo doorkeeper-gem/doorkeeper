@@ -23,6 +23,7 @@ module Doorkeeper
             # so endpoint_for resolves it to nil and it is dropped below.
             authorization_endpoint: authorization_endpoint,
             token_endpoint: token_endpoint,
+            userinfo_endpoint: userinfo_endpoint,
             revocation_endpoint: revocation_endpoint,
             introspection_endpoint: (introspection_endpoint if introspection_enabled?),
             scopes_supported: scopes_supported.presence,
@@ -41,11 +42,6 @@ module Doorkeeper
             client_id_metadata_document_supported: (true if config.use_client_id_metadata_documents?),
           }
           data.compact!
-
-          # userinfo_endpoint is intentionally advertised as null for backwards
-          # compatibility; it is meant to be populated through custom_metadata
-          # (e.g. by an OIDC extension), so it must survive the compaction above.
-          data[:userinfo_endpoint] = userinfo_endpoint
 
           data.merge(custom_metadata)
         end

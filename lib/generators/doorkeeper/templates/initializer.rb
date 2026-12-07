@@ -783,8 +783,8 @@ Doorkeeper.configure do
   #
   # `custom_metadata` is a Hash that is merged into the metadata response. Use
   # it to advertise additional or non-default metadata fields, for example a
-  # `userinfo_endpoint` (which Doorkeeper itself leaves null) when pairing with
-  # an OpenID Connect extension.
+  # `userinfo_endpoint` (which Doorkeeper itself does not advertise) when
+  # pairing with an OpenID Connect extension.
   #
   # The merge happens last, so it can also override computed fields - including
   # `authorization_response_iss_parameter_supported`, which Doorkeeper derives
