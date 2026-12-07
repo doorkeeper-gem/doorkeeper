@@ -99,9 +99,12 @@ module Doorkeeper
       # even where a plain read sees the surrounding transaction's earlier
       # snapshot (MySQL's REPEATABLE READ), and compared the way the
       # strategy compares secrets. After any other change, or once the row
-      # is gone, the instance keeps the matched value. Spelled without
-      # `pick`, which the gemspec's Rails floor predates.
+      # is gone, the instance keeps the matched value, as it does on a model
+      # without a primary key, which has no row of its own to read. Spelled
+      # without `pick`, which the gemspec's Rails floor predates.
       def adopt_concurrent_upgrade(instance, plain_secret)
+        return unless primary_key
+
         row = default_scoped.lock.where(primary_key => [instance.id])
         stored = row.pluck(:refresh_token).first # rubocop:disable Rails/Pick
         return unless stored && secret_strategy.secret_matches?(plain_secret, stored)
@@ -787,11 +790,10 @@ module Doorkeeper
     # lookup may have run on a replica that has not caught up with the
     # upgrade: read the reference again and look the previous refresh token
     # up by it, through the same lookup a model can override, both on the
-    # primary. Only with a fallback strategy, without which nothing is
-    # upgraded.
+    # primary. Also without a fallback strategy here: while a deploy turns
+    # one on, a process that already has it can upgrade the reference this
+    # one read.
     def old_refresh_token_upgraded
-      return unless self.class.fallback_secret_strategy
-
       on_primary_role do
         stored = stored_previous_refresh_token
         self.class.by_previous_refresh_token(stored) if stored.present?

@@ -460,6 +460,20 @@ RSpec.describe Doorkeeper::AccessToken do
 
             expect(found.refresh_token).to eq(stored_before)
           end
+
+          # Without a primary key there is no row of its own to read again.
+          it "keeps the matched value on a model without a primary key" do
+            allow(described_class).to receive(:primary_key).and_return(nil)
+            allow(described_class).to receive(:write_upgraded_secret) do |instance, attr|
+              described_class.where(id: instance.id).update_all(attr => instance.read_attribute(attr))
+              false
+            end
+
+            found = described_class.by_refresh_token(plain_refresh_token)
+
+            expect(found.refresh_token).to eq(stored_before)
+            expect(found).not_to be_changed
+          end
         end
 
         before do
@@ -1937,18 +1951,17 @@ RSpec.describe Doorkeeper::AccessToken do
       expect(token.reload.previous_refresh_token).to eq("")
     end
 
-    # Without a fallback strategy nothing is upgraded, so a missing previous
-    # token stays missing.
-    it "does not read the reference again without a fallback strategy" do
-      token = FactoryBot.create(:access_token, previous_refresh_token: "vanished")
-      statements = []
-      subscriber = ->(*, payload) { statements << payload[:sql] }
+    # While a deploy turns a fallback strategy on, a process that already
+    # has it can upgrade the reference after one without it read the record.
+    it "looks a reference upgraded meanwhile up again without a fallback strategy" do
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: "stale")
+      described_class.where(id: token.id).update_all(previous_refresh_token: previous.refresh_token)
 
-      ActiveSupport::Notifications.subscribed(subscriber, "sql.active_record") do
-        token.revoke_previous_refresh_token!
-      end
+      token.revoke_previous_refresh_token!
 
-      expect(statements.grep(/"previous_refresh_token" FROM/)).to be_empty
+      expect(previous.reload).to be_revoked
+      expect(token.reload.previous_refresh_token).to eq("")
     end
 
     it "clears the attribute even when the previous token no longer exists" do
