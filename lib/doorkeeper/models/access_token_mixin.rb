@@ -64,7 +64,9 @@ module Doorkeeper
       # token): presenting it again counts as reuse.
       #
       # Read on the primary, which records the exchanges: a lagging read
-      # replica may not have the successor yet.
+      # replica may not have the successor yet. The cutoff is an Arel `lt`,
+      # as in `StaleRecordsCleaner`, rather than a beginless range, which
+      # Rails 6.0 turns into a condition no row meets.
       #
       # @param access_token [Doorkeeper::AccessToken]
       #
@@ -76,7 +78,7 @@ module Doorkeeper
 
         with_primary_role do
           where(previous_refresh_token: access_token.refresh_token.to_s)
-            .where(created_at: ...(Time.now.utc - period))
+            .where(arel_table[:created_at].lt(Time.now.utc - period))
             .exists?
         end
       end
