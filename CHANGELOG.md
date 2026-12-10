@@ -8,6 +8,7 @@ User-visible changes worth mentioning.
 ## main
 
 - [#1981] Add `enable_secret_rotation` and `rails generate doorkeeper:secret_rotation`: with the option on, client authentication also accepts the secret retained in the new `old_secret` column, evaluating both secrets so that a rotation in progress is not observable in response times.
+- [#1982] `old_secret` and `old_secret_created_at` are withheld from application serialization (`as_json`, `serializable_hash`) and read as `[FILTERED]` from `#inspect`.
 - [#PR ID] Description of the change.
 - [#2023] Omit `userinfo_endpoint` from the authorization server metadata when none is configured, instead of advertising it as `null`.
 - [#2021] Fix: with refresh tokens revoked on use, revoking a token before it was first used (`/oauth/revoke` with either of its tokens, or `#revoke`) now also revokes the refresh token it was exchanged for, as that first use would have: with the access token issued alongside it, unless `revoke_previous_access_token_on_refresh false` keeps that access token. The previous refresh token is revoked at once, also when `#revoke` is given a clock with a later time. Before, the previous refresh token stayed exchangeable until the revoked token was presented again.
