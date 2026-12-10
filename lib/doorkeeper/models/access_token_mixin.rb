@@ -758,6 +758,21 @@ module Doorkeeper
       end
     end
 
+    # Revokes the token (see `Models::Revocable#revoke`) and, while it has
+    # not been used, the refresh token it was exchanged for, as its first use
+    # would have: that refresh token stays usable until then, so revoking
+    # only this token would leave it exchangeable.
+    #
+    # The refresh token is revoked at once, also when the clock gives a later
+    # time for this token: the reference to it is cleared now, so a first use
+    # of this token before then would no longer revoke it.
+    #
+    # @param clock [Time] time object
+    #
+    def revoke(clock = Time)
+      super.tap { revoke_previous_refresh_token! }
+    end
+
     # Revokes token with `:refresh_token` equal to `:previous_refresh_token`
     # and clears `:previous_refresh_token` attribute. Only the refresh token
     # of that record is revoked when
@@ -766,9 +781,13 @@ module Doorkeeper
     def revoke_previous_refresh_token!
       return if !self.class.refresh_token_revoked_on_use? || previous_refresh_token.blank?
 
-      (old_refresh_token || old_refresh_token_upgraded)&.revoke_refresh_token
-
-      on_primary_role { update_attribute(:previous_refresh_token, "") }
+      # The lookups read the primary too: the reference is cleared whatever
+      # they find, so a read replica that has not caught up would leave the
+      # previous refresh token unrevoked for good.
+      on_primary_role do
+        (old_refresh_token || old_refresh_token_upgraded)&.revoke_refresh_token
+        update_attribute(:previous_refresh_token, "")
+      end
     end
 
     private
@@ -786,18 +805,14 @@ module Doorkeeper
     # A previous refresh token found through the fallback strategy is
     # upgraded together with the +previous_refresh_token+ of the records it
     # was exchanged for (see `.upgrade_fallback_value`). This record may have
-    # been read before that, still holding the old value, or the first
-    # lookup may have run on a replica that has not caught up with the
-    # upgrade: read the reference again and look the previous refresh token
-    # up by it, through the same lookup a model can override, both on the
-    # primary. Also without a fallback strategy here: while a deploy turns
-    # one on, a process that already has it can upgrade the reference this
-    # one read.
+    # been read before that, still holding the old value: read the reference
+    # again and, when it changed, look the previous refresh token up by it,
+    # through the same lookup a model can override. Also without a fallback
+    # strategy here: while a deploy turns one on, a process that already has
+    # it can upgrade the reference this one read.
     def old_refresh_token_upgraded
-      on_primary_role do
-        stored = stored_previous_refresh_token
-        self.class.by_previous_refresh_token(stored) if stored.present?
-      end
+      stored = stored_previous_refresh_token
+      self.class.by_previous_refresh_token(stored) if stored.present? && stored != previous_refresh_token
     end
 
     # The reference as the row holds it now, or nil once the row is gone.
