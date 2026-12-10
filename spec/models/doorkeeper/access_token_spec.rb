@@ -80,6 +80,13 @@ RSpec.describe Doorkeeper::AccessToken do
             expect(access_token.reload.token).not_to eq(plain_text_token)
           end
 
+          it "upgrades it through a query that does not select the refresh token" do
+            scope = described_class.select(described_class.column_names - ["refresh_token"])
+
+            expect(scope.by_token(plain_text_token)).to be_present
+            expect(access_token.reload.token).not_to eq(plain_text_token)
+          end
+
           it "upgrades a plain token when falling back to it" do
             # Side-effect: This will automatically upgrade the token
             expect(described_class).to receive(:upgrade_fallback_value).and_call_original
@@ -399,6 +406,76 @@ RSpec.describe Doorkeeper::AccessToken do
         let(:plain_refresh_token) { "plain refresh token" }
         let(:access_token) { FactoryBot.create :access_token }
 
+        # The successor refers to the token by the value stored before the
+        # upgrade (`stored_before`), whatever the fallback strategy.
+        shared_examples "a link to the token kept across its upgrade" do
+          it "is revoked on first use of a successor read before the upgrade" do
+            read_before = described_class.find(successor.id)
+
+            described_class.by_refresh_token(plain_refresh_token)
+            # Through the lookup a model can override, like the first one.
+            allow(described_class).to receive(:by_previous_refresh_token).and_call_original
+            expect(described_class).to receive(:by_previous_refresh_token)
+              .with(access_token.reload.refresh_token).and_call_original
+            read_before.revoke_previous_refresh_token!
+
+            expect(access_token.reload).to be_revoked
+            expect(successor.reload.previous_refresh_token).to eq("")
+          end
+
+          # A request whose own upgrade loses to a concurrent one issues its
+          # token after that one updated the successors.
+          it "takes the value stored by a concurrent upgrade it lost to" do
+            allow(described_class).to receive(:write_upgraded_secret) do |instance, attr|
+              # The concurrent upgrade writes the same value first.
+              described_class.where(id: instance.id).update_all(attr => instance.read_attribute(attr))
+              false
+            end
+
+            found = described_class.by_refresh_token(plain_refresh_token)
+
+            expect(found.refresh_token).not_to eq(stored_before)
+            expect(found.refresh_token).to eq(access_token.reload.refresh_token)
+            expect(found).not_to be_changed
+          end
+
+          it "keeps the matched value when its row is gone" do
+            allow(described_class).to receive(:write_upgraded_secret) do |instance|
+              described_class.where(id: instance.id).delete_all
+              false
+            end
+
+            found = described_class.by_refresh_token(plain_refresh_token)
+
+            expect(found.refresh_token).to eq(stored_before)
+          end
+
+          it "keeps the matched value after losing to another change" do
+            allow(described_class).to receive(:write_upgraded_secret) do |instance|
+              described_class.where(id: instance.id).update_all(refresh_token: "replaced")
+              false
+            end
+
+            found = described_class.by_refresh_token(plain_refresh_token)
+
+            expect(found.refresh_token).to eq(stored_before)
+          end
+
+          # Without a primary key there is no row of its own to read again.
+          it "keeps the matched value on a model without a primary key" do
+            allow(described_class).to receive(:primary_key).and_return(nil)
+            allow(described_class).to receive(:write_upgraded_secret) do |instance, attr|
+              described_class.where(id: instance.id).update_all(attr => instance.read_attribute(attr))
+              false
+            end
+
+            found = described_class.by_refresh_token(plain_refresh_token)
+
+            expect(found.refresh_token).to eq(stored_before)
+            expect(found).not_to be_changed
+          end
+        end
+
         before do
           # Assume we have a plain text token from before activating the option
           access_token.update_column(:refresh_token, plain_refresh_token)
@@ -447,6 +524,238 @@ RSpec.describe Doorkeeper::AccessToken do
             expect(described_class.find_by(refresh_token: plain_refresh_token)).to be_nil
             expect(described_class.find_by(refresh_token: access_token.refresh_token)).not_to be_nil
           end
+
+          # Tokens without a predecessor hold a blank previous_refresh_token,
+          # which a blank stored refresh token must not be taken to be.
+          it "leaves blank successor references alone when a blank refresh token is upgraded" do
+            allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(true)
+            access_token.update_column(:refresh_token, "")
+            unrelated = FactoryBot.create :access_token
+
+            described_class.by_refresh_token("")
+
+            expect(unrelated.reload.previous_refresh_token).to eq("")
+          end
+
+          # The token it was exchanged for refers to it by its stored value,
+          # and finds it by that value to revoke it on first use.
+          context "when it was exchanged for another token" do
+            let(:stored_before) { plain_refresh_token }
+            let!(:successor) do
+              FactoryBot.create :access_token, previous_refresh_token: plain_refresh_token
+            end
+
+            before do
+              allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(true)
+            end
+
+            it_behaves_like "a link to the token kept across its upgrade"
+
+            # A plain read can see an earlier snapshot of the surrounding
+            # transaction, from before the concurrent upgrade (MySQL's
+            # REPEATABLE READ). SQLite has no locking reads to show it.
+            it "checks for a concurrent upgrade with a locking read" do
+              allow(described_class).to receive(:write_upgraded_secret) do |instance, attr|
+                described_class.where(id: instance.id).update_all(attr => instance.read_attribute(attr))
+                false
+              end
+              checks = []
+              allow(described_class).to receive(:default_scoped).and_wrap_original do |original, *args, **options|
+                original.call(*args, **options).extending do
+                  define_method(:pluck) do |*columns|
+                    checks << lock_value
+                    super(*columns)
+                  end
+                end
+              end
+
+              described_class.by_refresh_token(plain_refresh_token)
+
+              expect(checks).to eq([true])
+            end
+
+            # Exchanged more than once in the transition period, it has several.
+            it "upgrades every successor's reference with it" do
+              other_successor = FactoryBot.create :access_token, previous_refresh_token: plain_refresh_token
+
+              described_class.by_refresh_token(plain_refresh_token)
+
+              expect(access_token.reload.refresh_token).not_to eq(plain_refresh_token)
+              expect(successor.reload.previous_refresh_token).to eq(access_token.refresh_token)
+              expect(other_successor.reload.previous_refresh_token).to eq(access_token.refresh_token)
+              expect(described_class.by_previous_refresh_token(successor.previous_refresh_token)).to eq(access_token)
+            end
+
+            # The lookup's own conditions select the token, not its successors.
+            it "upgrades the successor's reference when the token is looked up within a scope" do
+              described_class.where(id: access_token.id).by_refresh_token(plain_refresh_token)
+
+              expect(access_token.reload.refresh_token).not_to eq(plain_refresh_token)
+              expect(successor.reload.previous_refresh_token).to eq(access_token.refresh_token)
+            end
+
+            it "leaves the successor's reference alone when the upgrade was not written" do
+              allow(described_class).to receive(:write_upgraded_secret).and_return(false)
+
+              described_class.by_refresh_token(plain_refresh_token)
+
+              expect(access_token.reload.refresh_token).to eq(plain_refresh_token)
+              expect(successor.reload.previous_refresh_token).to eq(plain_refresh_token)
+            end
+
+            # Answers whether the code runs inside `with_primary_role`.
+            def track_primary_role
+              role = { primary: false }
+              allow(described_class).to receive(:with_primary_role).and_wrap_original do |original, &block|
+                original.call do
+                  was = role[:primary]
+                  role[:primary] = true
+                  block.call
+                ensure
+                  role[:primary] = was
+                end
+              end
+              -> { role[:primary] }
+            end
+
+            it "reads a successor's reference again, and looks it up, on the primary" do
+              read_before = described_class.find(successor.id)
+              described_class.by_refresh_token(plain_refresh_token)
+              on_primary = track_primary_role
+              reads = []
+              subscriber = lambda do |*, payload|
+                reads << on_primary.call if payload[:sql].include?('"previous_refresh_token" FROM')
+              end
+              lookups = []
+              allow(described_class).to receive(:by_previous_refresh_token).and_wrap_original do |original, *args|
+                lookups << on_primary.call
+                original.call(*args)
+              end
+
+              ActiveSupport::Notifications.subscribed(subscriber, "sql.active_record") do
+                read_before.revoke_previous_refresh_token!
+              end
+
+              expect(reads).to eq([true])
+              # The first lookup, by the reference as read, and the second.
+              expect(lookups).to eq([true, true])
+              expect(access_token.reload).to be_revoked
+            end
+
+            # The first lookup already read the primary, so the same reference
+            # would miss again.
+            it "does not look an unchanged reference up again after a miss" do
+              read_after = described_class.find(successor.id)
+              access_token.destroy!
+              lookups = 0
+              allow(described_class).to receive(:by_previous_refresh_token).and_wrap_original do |original, *args|
+                lookups += 1
+                original.call(*args)
+              end
+
+              read_after.revoke_previous_refresh_token!
+
+              expect(lookups).to eq(1)
+              expect(successor.reload.previous_refresh_token).to eq("")
+            end
+
+            it "leaves the rest of a successor read before as it was" do
+              read_before = described_class.find(successor.id)
+              described_class.by_refresh_token(plain_refresh_token)
+              read_before.scopes = "changed"
+
+              read_before.revoke_previous_refresh_token!
+
+              expect(read_before.scopes.to_s).to eq("changed")
+            end
+
+            it "revokes nothing once the successor's row is gone" do
+              read_before = described_class.find(successor.id)
+              described_class.by_refresh_token(plain_refresh_token)
+              described_class.where(id: successor.id).delete_all
+
+              expect { read_before.revoke_previous_refresh_token! }.not_to raise_error
+              expect(access_token.reload).not_to be_revoked
+            end
+
+            # A concurrent first use clears the reference once it revoked the
+            # token; a blank reference refers to nothing.
+            it "does not look up a reference cleared meanwhile" do
+              read_before = described_class.find(successor.id)
+              successor.update_column(:previous_refresh_token, "")
+              access_token.destroy
+              blank = FactoryBot.create :access_token
+              blank.update_column(:refresh_token, "")
+
+              read_before.revoke_previous_refresh_token!
+
+              expect(blank.reload).not_to be_revoked
+            end
+
+            it "updates the successor on the primary when writes are otherwise prevented" do
+              config_is_set(:enable_multiple_database_roles, true)
+
+              ActiveRecord::Base.while_preventing_writes do
+                described_class.by_refresh_token(plain_refresh_token)
+              end
+
+              expect(access_token.reload.refresh_token).not_to eq(plain_refresh_token)
+              expect(successor.reload.previous_refresh_token).to eq(access_token.refresh_token)
+            end
+
+            # Inside a transaction whose caller carries on past the error, the
+            # upgrade must not be committed without the successor's update.
+            it "keeps the token's plain value when updating the successor fails" do
+              allow(described_class).to receive(:default_scoped).and_wrap_original do |original, *args, **options|
+                original.call(*args, **options).tap do |scope|
+                  allow(scope).to receive(:where).and_call_original
+                  allow(scope).to receive(:where).with(previous_refresh_token: plain_refresh_token)
+                    .and_raise(ActiveRecord::StatementInvalid, "successor update failed")
+                end
+              end
+
+              error = nil
+              described_class.transaction do
+                described_class.by_refresh_token(plain_refresh_token)
+              rescue ActiveRecord::StatementInvalid => e
+                error = e
+              end
+
+              expect(error).to be_present
+              expect(access_token.reload.refresh_token).to eq(plain_refresh_token)
+            end
+          end
+        end
+
+        # Moving from one hashing strategy to another: the stored value, and
+        # the successors' references to it, are digests of the older one.
+        context "with an older hashing strategy as the fallback" do
+          let(:stored_before) { Doorkeeper::SecretStoring::Sha256Hash.transform_secret(plain_refresh_token) }
+          let(:successor) do
+            FactoryBot.create :access_token, previous_refresh_token: stored_before
+          end
+
+          before do
+            newer_hash = Class.new(Doorkeeper::SecretStoring::Base) do
+              def self.transform_secret(plain_secret)
+                ::Digest::SHA512.hexdigest(plain_secret)
+              end
+
+              def self.allows_restoring_secrets?
+                false
+              end
+            end
+            stub_const("NewerHash", newer_hash)
+            successor
+            Doorkeeper.configure do
+              orm DOORKEEPER_ORM
+              hash_token_secrets using: "NewerHash", fallback: "Doorkeeper::SecretStoring::Sha256Hash"
+            end
+            access_token.update_column(:refresh_token, stored_before)
+            allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(true)
+          end
+
+          it_behaves_like "a link to the token kept across its upgrade"
         end
       end
     end
@@ -1666,6 +1975,19 @@ RSpec.describe Doorkeeper::AccessToken do
 
       expect(previous.reload).to be_refresh_token_revoked
       expect(previous).to be_accessible
+      expect(token.reload.previous_refresh_token).to eq("")
+    end
+
+    # While a deploy turns a fallback strategy on, a process that already
+    # has it can upgrade the reference after one without it read the record.
+    it "looks a reference upgraded meanwhile up again without a fallback strategy" do
+      previous = FactoryBot.create(:access_token, use_refresh_token: true)
+      token = FactoryBot.create(:access_token, previous_refresh_token: "stale")
+      described_class.where(id: token.id).update_all(previous_refresh_token: previous.refresh_token)
+
+      token.revoke_previous_refresh_token!
+
+      expect(previous.reload).to be_revoked
       expect(token.reload.previous_refresh_token).to eq("")
     end
 
