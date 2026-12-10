@@ -152,6 +152,33 @@ RSpec.describe "Refresh Token Flow" do
         end
       end
 
+      # The transition period ends on the rotated token's row, which the
+      # revoked-token cleanup deletes once that token is revoked: the
+      # previous refresh token has to stay refused without it.
+      it "refuses the previous refresh token past the transition period after the cleanup deletes the revoked rotated one" do
+        config_is_set :refresh_token_transition_period, 60
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: @token.refresh_token,
+        )
+        rotated = json_response.fetch("access_token")
+
+        post revocation_token_endpoint_url,
+             params: { token: rotated },
+             headers: { "HTTP_AUTHORIZATION" => ActionController::HttpAuthentication::Basic.encode_credentials(@client.uid, @client.secret) }
+        expect(response).to be_successful
+
+        Timecop.freeze(Time.current + 61) do
+          Doorkeeper::StaleRecordsCleaner.new(Doorkeeper::AccessToken).clean_revoked
+          expect(Doorkeeper::AccessToken.by_token(rotated)).to be_nil
+
+          post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+            client: @client, refresh_token: @token.refresh_token,
+          )
+        end
+        expect(response).to have_http_status(:bad_request)
+        expect(json_response).to include("error" => "invalid_grant")
+      end
+
       # Refresh tokens carry no expiry of their own: expires_in bounds only
       # the access token, so an unused, unrevoked refresh token stays
       # exchangeable no matter how long ago its access token expired.
