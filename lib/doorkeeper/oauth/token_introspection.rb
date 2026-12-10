@@ -198,11 +198,14 @@ module Doorkeeper
       # its own and stays usable at the token endpoint after its paired access
       # token expires, so that expiry is not consulted here. It can however be
       # revoked on its own (`revoke_previous_access_token_on_refresh false`),
-      # in which case the access token of the same record stays active.
+      # in which case the access token of the same record stays active. Nor
+      # is it valid once the token endpoint refuses it because its
+      # +refresh_token_transition_period+ is over.
       def valid_token?
         return false if @token.blank?
+        return @token.accessible? unless refresh_token_presented?
 
-        refresh_token_presented? ? !refresh_token_revoked? : @token.accessible?
+        !refresh_token_revoked? && !refresh_token_transition_over?
       end
 
       # Models that do not implement `refresh_token_revoked?` (the Sequel and
@@ -213,6 +216,14 @@ module Doorkeeper
         else
           @token.revoked?
         end
+      end
+
+      # Only with the option set, so that access token models of ORM
+      # extensions without the method keep working when it is not.
+      def refresh_token_transition_over?
+        return false if Doorkeeper.config.refresh_token_transition_period.nil?
+
+        Doorkeeper.config.access_token_model.refresh_token_transition_over?(@token)
       end
 
       def refresh_token_presented?

@@ -46,7 +46,7 @@ module Doorkeeper
           # revoked when one of the new tokens is first used. A revocation
           # that lands while the new token is created is caught by reading
           # the presented token again afterwards.
-          raise Errors::InvalidGrantReuse if refresh_token_revoked?
+          raise Errors::InvalidGrantReuse if refresh_token_revoked? || transition_period_over?
 
           # Presenting this refresh token proves the client received it, so
           # the transition period of the one it replaced is over.
@@ -90,6 +90,15 @@ module Doorkeeper
 
       def refresh_token_revoked_on_use?
         Doorkeeper.config.access_token_model.refresh_token_revoked_on_use?
+      end
+
+      # See `AccessTokenMixin.refresh_token_transition_over?`.
+      # Only with the option set, so that access token models of ORM
+      # extensions without the method keep working when it is not.
+      def transition_period_over?
+        return false if Doorkeeper.config.refresh_token_transition_period.nil?
+
+        Doorkeeper.config.access_token_model.refresh_token_transition_over?(refresh_token)
       end
 
       # The presented refresh token can be revoked on its own, leaving the

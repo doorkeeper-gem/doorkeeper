@@ -593,6 +593,55 @@ RSpec.describe Doorkeeper::AccessToken do
       end
     end
 
+    # The check the refresh_token grant makes; reuse_access_token and
+    # introspection make it too.
+    describe ".refresh_token_transition_over?" do
+      let(:token) { FactoryBot.create :access_token, use_refresh_token: true }
+
+      around { |example| Timecop.freeze { example.run } }
+
+      before do
+        allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(true)
+        config_is_set(:refresh_token_transition_period, 60)
+      end
+
+      def exchange(token, at:)
+        FactoryBot.create(
+          :access_token,
+          use_refresh_token: true,
+          previous_refresh_token: token.refresh_token,
+          created_at: at,
+        )
+      end
+
+      it "is false for a refresh token exchanged within the transition period" do
+        exchange(token, at: Time.now.utc - 59)
+
+        expect(described_class.refresh_token_transition_over?(token)).to be(false)
+      end
+
+      it "is true for one exchanged longer ago, its successor unused" do
+        exchange(token, at: Time.now.utc - 61)
+
+        expect(described_class.refresh_token_transition_over?(token)).to be(true)
+      end
+
+      it "is false for one exchanged long ago without a transition period" do
+        config_is_set(:refresh_token_transition_period, nil)
+        exchange(token, at: Time.now.utc - 3600)
+
+        expect(described_class.refresh_token_transition_over?(token)).to be(false)
+      end
+
+      it "reads the primary database when multiple database roles are enabled" do
+        config_is_set(:enable_multiple_database_roles, true)
+        exchange(token, at: Time.now.utc - 61)
+
+        expect(ActiveRecord::Base).to receive(:connected_to).with(role: :writing).and_call_original
+        expect(described_class.refresh_token_transition_over?(token)).to be(true)
+      end
+    end
+
     describe "#refresh_token_revoked?" do
       let(:token) { FactoryBot.create :access_token, use_refresh_token: true }
 
@@ -1260,6 +1309,42 @@ RSpec.describe Doorkeeper::AccessToken do
         )
 
         expect(token).to eq(existing)
+      end
+    end
+
+    context "when a matching token's refresh token was exchanged longer ago than the transition period" do
+      let!(:existing) { FactoryBot.create :access_token, default_attributes.merge(use_refresh_token: true) }
+
+      before do
+        allow(described_class).to receive(:refresh_token_revoked_on_use?).and_return(true)
+        config_is_set(:refresh_token_transition_period, 60)
+        # The successor belongs to another application, so it is no candidate.
+        FactoryBot.create(
+          :access_token, use_refresh_token: true, previous_refresh_token: existing.refresh_token,
+                         created_at: Time.now.utc - 61,
+        )
+      end
+
+      it "issues a token instead of reusing it" do
+        token = nil
+        expect do
+          token = described_class.find_or_create_for(
+            application: application, resource_owner: resource_owner,
+            scopes: scopes, use_refresh_token: true,
+          )
+        end.to(change { described_class.count }.by(1))
+
+        expect(token).not_to eq(existing)
+      end
+
+      it "asks only the chosen token, not every candidate" do
+        FactoryBot.create :access_token, default_attributes.merge(use_refresh_token: true, created_at: 1.minute.ago)
+        expect(described_class).to receive(:refresh_token_transition_over?).once.with(existing).and_call_original
+
+        described_class.find_or_create_for(
+          application: application, resource_owner: resource_owner,
+          scopes: scopes, use_refresh_token: true,
+        )
       end
     end
 

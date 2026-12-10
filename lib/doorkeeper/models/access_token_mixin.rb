@@ -58,6 +58,31 @@ module Doorkeeper
         find_by(refresh_token: previous_refresh_token)
       end
 
+      # Whether the refresh token of +access_token+ was exchanged longer ago
+      # than +refresh_token_transition_period+ allows, while the token it was
+      # exchanged for is still unused (its first use revokes the refresh
+      # token): presenting it again counts as reuse.
+      #
+      # Read on the primary, which records the exchanges: a lagging read
+      # replica may not have the successor yet. The cutoff is an Arel `lt`,
+      # as in `StaleRecordsCleaner`, rather than a beginless range, which
+      # Rails 6.0 turns into a condition no row meets.
+      #
+      # @param access_token [Doorkeeper::AccessToken]
+      #
+      # @return [Boolean]
+      #
+      def refresh_token_transition_over?(access_token)
+        period = Doorkeeper.config.refresh_token_transition_period
+        return false if period.nil? || access_token.refresh_token.blank? || !refresh_token_revoked_on_use?
+
+        with_primary_role do
+          where(previous_refresh_token: access_token.refresh_token.to_s)
+            .where(arel_table[:created_at].lt(Time.now.utc - period))
+            .exists?
+        end
+      end
+
       # Revokes AccessToken records that have not been revoked and associated
       # with the specific Application and Resource Owner.
       #
@@ -405,7 +430,11 @@ module Doorkeeper
               )
           end
 
-          return access_token if access_token&.reusable?
+          # Nor is a token whose refresh token the refresh_token grant would
+          # refuse once +refresh_token_transition_period+ is over. That takes
+          # a query, so it is asked of the chosen token only, not of every
+          # candidate: a token is issued instead when it fails.
+          return access_token if access_token&.reusable? && !refresh_token_transition_over?(access_token)
         end
 
         create_for(
