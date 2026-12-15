@@ -127,6 +127,38 @@ RSpec.describe "Refresh Token Flow" do
         expect(@token.reload).not_to be_revoked
       end
 
+      # A refresh token exchanged while stored as plain text is upgraded to
+      # its hash when it is presented again after `hash_token_secrets
+      # fallback: :plain` was turned on. The token it was exchanged for has
+      # to follow it, or its first use no longer finds it to revoke it.
+      it "revokes a refresh token exchanged before hashing was enabled once the token it was exchanged for is used" do
+        plain_refresh_token = @token.refresh_token
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: plain_refresh_token,
+        )
+        rotated_access_token = json_response.fetch("access_token")
+
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          use_refresh_token
+          hash_token_secrets fallback: :plain
+        end
+
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: plain_refresh_token,
+        )
+        expect(response).to be_successful
+
+        get "/full_protected_resources", headers: { "HTTP_AUTHORIZATION" => "Bearer #{rotated_access_token}" }
+        expect(response).to be_successful
+
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: plain_refresh_token,
+        )
+        expect(response).to have_http_status(:bad_request)
+        expect(json_response).to include("error" => "invalid_grant")
+      end
+
       # Until the rotated access token is first used, the previous refresh
       # token stays usable; revoking the rotated one ends that too.
       [
@@ -170,6 +202,38 @@ RSpec.describe "Refresh Token Flow" do
         Timecop.freeze(Time.current + 61) do
           Doorkeeper::StaleRecordsCleaner.new(Doorkeeper::AccessToken).clean_revoked
           expect(Doorkeeper::AccessToken.by_token(rotated)).to be_nil
+
+          post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+            client: @client, refresh_token: @token.refresh_token,
+          )
+        end
+        expect(response).to have_http_status(:bad_request)
+        expect(json_response).to include("error" => "invalid_grant")
+      end
+
+      # An install enabling the transition period and hashing with a plain
+      # fallback together: the refresh token is upgraded when presented
+      # again, and the transition check looks its successor up by the new
+      # stored value.
+      it "refuses a refresh token past the transition period once hashing with a plain fallback is enabled" do
+        config_is_set :refresh_token_transition_period, 60
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+          client: @client, refresh_token: @token.refresh_token,
+        )
+        expect(response).to be_successful
+
+        Timecop.freeze(Time.current + 61) do
+          post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
+            client: @client, refresh_token: @token.refresh_token,
+          )
+          expect(response).to have_http_status(:bad_request)
+
+          Doorkeeper.configure do
+            orm DOORKEEPER_ORM
+            use_refresh_token
+            hash_token_secrets fallback: :plain
+            refresh_token_transition_period 60
+          end
 
           post refresh_token_endpoint_url, params: refresh_token_endpoint_params(
             client: @client, refresh_token: @token.refresh_token,
