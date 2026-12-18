@@ -43,6 +43,26 @@ RSpec.describe "Revoke Token Flow" do
       expect(access_token.reload).to be_revoked
     end
 
+    it "treats an authorization code as unknown and leaves it exchangeable" do
+      grant = FactoryBot.create(
+        :access_grant,
+        application: private_client_application,
+        resource_owner_id: resource_owner.id,
+        resource_owner_type: resource_owner.class.name,
+        scopes: "",
+      )
+
+      post revocation_token_endpoint_url, params: { token: grant.token }, headers: headers
+
+      expect(response).to have_http_status(:ok)
+      expect(json_response).to eq({})
+
+      post token_endpoint_url, params: token_endpoint_params(code: grant.token, client: private_client_application)
+
+      expect(response).to have_http_status(:ok)
+      expect(json_response["access_token"]).to be_present
+    end
+
     context "with invalid token to revoke" do
       it "does not revoke any tokens and must respond with success" do
         expect do
@@ -62,28 +82,47 @@ RSpec.describe "Revoke Token Flow" do
         { "HTTP_AUTHORIZATION" => "Basic #{credentials}" }
       end
 
-      it "does not revoke any tokens and respond with forbidden" do
+      it "challenges the client even when the token is unknown" do
+        config_is_set(:realm, 'Example "A\B"')
+        post revocation_token_endpoint_url, params: { token: "unknown" }, headers: headers
+
+        expect(response).to have_http_status(:unauthorized)
+        expect(json_response["error"]).to eq("invalid_client")
+        expect(response.headers["WWW-Authenticate"]).to eq('Basic realm="Example \"A\\\\B\""')
+      end
+
+      it "challenges the client without revoking the token" do
         post revocation_token_endpoint_url, params: { token: access_token.token }, headers: headers
 
-        expect(response).to be_forbidden
-        expect(response.body).to include("unauthorized_client")
-        expect(response.body).to include(I18n.t("doorkeeper.errors.messages.revoke.unauthorized"))
+        expect(response).to have_http_status(:unauthorized)
+        expect(json_response["error"]).to eq("invalid_client")
+        expect(response.headers["WWW-Authenticate"]).to eq('Basic realm="Doorkeeper"')
         expect(access_token.reload).not_to be_revoked
       end
     end
 
     context "with no credentials and a valid token" do
-      it "does not revoke any tokens and respond with forbidden" do
+      it "rejects the request without revoking the token" do
         post revocation_token_endpoint_url, params: { token: access_token.token }
 
-        expect(response).to be_forbidden
-        expect(response.body).to include("unauthorized_client")
-        expect(response.body).to include(I18n.t("doorkeeper.errors.messages.revoke.unauthorized"))
+        expect(response).to have_http_status(:bad_request)
+        expect(json_response["error"]).to eq("invalid_client")
+        expect(response.headers["WWW-Authenticate"]).to be_nil
         expect(access_token.reload).not_to be_revoked
       end
     end
 
     context "with credentials in the request body (client_secret_post)" do
+      it "rejects a bad secret without an HTTP challenge" do
+        post revocation_token_endpoint_url,
+             params: { client_id: private_client_application.uid, client_secret: "wrong", token: access_token.token }
+
+        expect(response).to have_http_status(:bad_request)
+        expect(json_response["error"]).to eq("invalid_client")
+        expect(response.headers["WWW-Authenticate"]).to be_nil
+        expect(access_token.reload).not_to be_revoked
+      end
+
       it "revokes the access token provided" do
         post revocation_token_endpoint_url,
              params: {
@@ -106,8 +145,8 @@ RSpec.describe "Revoke Token Flow" do
 
         post "#{revocation_token_endpoint_url}?#{query}", params: { token: access_token.token }
 
-        expect(response).to be_forbidden
-        expect(response.body).to include("unauthorized_client")
+        expect(response).to have_http_status(:bad_request)
+        expect(json_response["error"]).to eq("invalid_client")
         expect(access_token.reload).not_to be_revoked
       end
     end
@@ -143,7 +182,7 @@ RSpec.describe "Revoke Token Flow" do
       it "does not revoke the token as it's unauthorized" do
         post revocation_token_endpoint_url, params: { token: access_token.token }, headers: headers
 
-        expect(response).to be_forbidden
+        expect(response).to have_http_status(:bad_request)
         expect(response.body).to include("unauthorized_client")
         expect(response.body).to include(I18n.t("doorkeeper.errors.messages.revoke.unauthorized"))
         expect(access_token.reload).not_to be_revoked
@@ -203,7 +242,7 @@ RSpec.describe "Revoke Token Flow" do
         post revocation_token_endpoint_url,
              params: { client_id: public_client_application.uid, token: access_token.token }
 
-        expect(response).to be_forbidden
+        expect(response).to have_http_status(:bad_request)
         expect(response.body).to include("unauthorized_client")
         expect(response.body).to include(I18n.t("doorkeeper.errors.messages.revoke.unauthorized"))
         expect(access_token.reload).not_to be_revoked
@@ -213,7 +252,7 @@ RSpec.describe "Revoke Token Flow" do
         post revocation_token_endpoint_url,
              params: { client_id: public_client_application.uid, token: access_token.refresh_token }
 
-        expect(response).to be_forbidden
+        expect(response).to have_http_status(:bad_request)
         expect(response.body).to include("unauthorized_client")
         expect(response.body).to include(I18n.t("doorkeeper.errors.messages.revoke.unauthorized"))
         expect(access_token.reload).not_to be_revoked
@@ -254,7 +293,7 @@ RSpec.describe "Revoke Token Flow" do
       post revocation_token_endpoint_url,
            params: { client_id: other_public_client.uid, token: access_token.token }
 
-      expect(response).to be_forbidden
+      expect(response).to have_http_status(:bad_request)
       expect(response.body).to include("unauthorized_client")
       expect(access_token.reload).not_to be_revoked
     end
@@ -265,7 +304,7 @@ RSpec.describe "Revoke Token Flow" do
       post revocation_token_endpoint_url,
            params: { client_id: other_public_client.uid, token: access_token.refresh_token, token_type_hint: "refresh_token" }
 
-      expect(response).to be_forbidden
+      expect(response).to have_http_status(:bad_request)
       expect(response.body).to include("unauthorized_client")
       expect(access_token.reload).not_to be_revoked
     end
@@ -275,8 +314,8 @@ RSpec.describe "Revoke Token Flow" do
 
       post "#{revocation_token_endpoint_url}?#{query}", params: { token: access_token.token }
 
-      expect(response).to be_forbidden
-      expect(response.body).to include("unauthorized_client")
+      expect(response).to have_http_status(:bad_request)
+      expect(json_response["error"]).to eq("invalid_client")
       expect(access_token.reload).not_to be_revoked
     end
   end
@@ -381,6 +420,23 @@ RSpec.describe "Revoke Token Flow" do
         resource_owner_type: resource_owner.class.name,
         use_refresh_token: true,
       )
+    end
+
+    it "returns success for an unknown token without client credentials" do
+      post revocation_token_endpoint_url, params: { token: "unknown" }
+
+      expect(response).to have_http_status(:ok)
+      expect(json_response).to eq({})
+    end
+
+    it "still requires a client for a token issued to an application" do
+      token = FactoryBot.create(:access_token, application: private_client_application)
+
+      post revocation_token_endpoint_url, params: { token: token.token }
+
+      expect(response).to have_http_status(:bad_request)
+      expect(json_response["error"]).to eq("invalid_client")
+      expect(token.reload).not_to be_revoked
     end
 
     it "revokes the access token provided" do

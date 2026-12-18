@@ -28,7 +28,7 @@ module Doorkeeper
         revoke_token
         render json: {}, status: 200
       else
-        render json: revocation_error_response, status: :forbidden
+        render json: revocation_error_response, status: :bad_request
       end
     end
 
@@ -48,32 +48,23 @@ module Doorkeeper
     private
 
     def validate_presence_of_client
-      return if Doorkeeper.config.skip_client_authentication_for_password_grant
-
-      # @see 2.1.  Revocation Request
-      #
-      #  The client constructs the request by including the following
-      #  parameters using the "application/x-www-form-urlencoded" format in
-      #  the HTTP request entity-body:
-      #     token   REQUIRED.
-      #     token_type_hint  OPTIONAL.
-      #
-      #  The client also includes its authentication credentials as described
-      #  in Section 2.3. of [RFC6749].
-      #
-      #  The authorization server first validates the client credentials (in
-      #  case of a confidential client) and then verifies whether the token
-      #  was issued to the client making the revocation request.
+      return if Doorkeeper.config.skip_client_authentication_for_password_grant && !token&.application_id?
       return if server.client
 
-      # If this validation [client credentials / token ownership] fails, the request is
-      # refused and the  client is informed of the error by the authorization server as
-      # described below.
-      #
-      # @see 2.2.1.  Error Response
-      #
-      # The error presentation conforms to the definition in Section 5.2 of [RFC6749].
-      render json: revocation_error_response, status: :forbidden
+      render_invalid_client
+    end
+
+    # RFC 7009 §2.2.1 delegates to RFC 6749 §5.2. A failed HTTP Basic
+    # attempt requires a matching challenge, even for an unknown token.
+    def render_invalid_client
+      error = OAuth::ErrorResponse.new(name: :invalid_client)
+      if ActionController::HttpAuthentication::Basic.has_basic_credentials?(request)
+        realm = Doorkeeper.config.realm.to_s.gsub(/["\\]/) { |char| "\\#{char}" }
+        headers["WWW-Authenticate"] = %(Basic realm="#{realm}")
+        render json: error.body, status: :unauthorized
+      else
+        render json: error.body, status: :bad_request
+      end
     end
 
     # OAuth 2.0 Section 2.1 defines two client types, "public" & "confidential".
