@@ -1,6 +1,7 @@
 require File.expand_path("boot", __dir__)
 
 require "rails"
+require "grape"
 
 %w[
   action_controller/railtie
