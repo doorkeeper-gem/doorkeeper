@@ -228,11 +228,10 @@ RSpec.describe Doorkeeper::OAuth::PreAuthorization do
       end
     end
 
-    context "when default scopes is none" do
-      it "not be authorizable when none default scope" do
-        allow(server).to receive(:default_scopes).and_return(Doorkeeper::OAuth::Scopes.new)
-        expect(pre_auth).not_to be_authorizable
-      end
+    it "returns invalid_scope when no default scopes are configured" do
+      allow(server).to receive(:default_scopes).and_return(Doorkeeper::OAuth::Scopes.new)
+      expect(pre_auth).not_to be_authorizable
+      expect(pre_auth.error).to eq(Doorkeeper::Errors::InvalidScope)
     end
 
     context "when dynamic scopes are enabled" do
