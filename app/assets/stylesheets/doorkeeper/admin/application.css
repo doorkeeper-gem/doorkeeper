@@ -3,6 +3,7 @@
  *
  *= require_self
  *= require_tree .
+ *= require doorkeeper/dark
 */
 
 .doorkeeper-admin .form-group > .field_with_errors {
