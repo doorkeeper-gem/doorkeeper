@@ -1,0 +1,165 @@
+/*
+ * Dark theme for the bundled Doorkeeper views (authorization pages and the
+ * applications admin). It follows the visitor's system setting through
+ * `prefers-color-scheme`; the light theme is untouched.
+ *
+ * The bundled Bootstrap 4 has no dark mode, so this overrides the handful of
+ * its components the views use.
+ */
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --doorkeeper-bg: #212529;
+    --doorkeeper-surface: #2b3035;
+    --doorkeeper-surface-raised: #343a40;
+    --doorkeeper-border: #495057;
+    --doorkeeper-text: #dee2e6;
+    --doorkeeper-text-muted: #9ba5ae;
+    --doorkeeper-link: #6ea8fe;
+    --doorkeeper-link-hover: #9ec5fe;
+    --doorkeeper-info: #6edff6;
+    --doorkeeper-code: #e685b5;
+    --doorkeeper-danger: #ea868f;
+  }
+
+  body {
+    background-color: var(--doorkeeper-bg);
+    color: var(--doorkeeper-text);
+  }
+
+  a,
+  .btn-link {
+    color: var(--doorkeeper-link);
+  }
+
+  a:hover,
+  .btn-link:hover {
+    color: var(--doorkeeper-link-hover);
+  }
+
+  /* Buttons and the navbar keep the colors Bootstrap gives them. */
+  a.btn:not(.btn-link),
+  a.btn:not(.btn-link):hover,
+  .navbar-dark a.navbar-brand {
+    color: #fff;
+  }
+
+  .navbar-dark .navbar-nav a.nav-link {
+    color: rgba(255, 255, 255, 0.5);
+  }
+
+  .navbar-dark .navbar-nav a.nav-link:hover,
+  .navbar-dark .navbar-nav a.nav-link:focus {
+    color: rgba(255, 255, 255, 0.75);
+  }
+
+  .navbar-dark .navbar-nav .active > a.nav-link {
+    color: #fff;
+  }
+
+  .navbar.bg-dark {
+    border-bottom: 1px solid var(--doorkeeper-border);
+  }
+
+  /* Authorization pages */
+
+  #container {
+    background-color: var(--doorkeeper-surface);
+    border-color: var(--doorkeeper-border);
+    -webkit-box-shadow: 0 3px 20px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 3px 20px rgba(0, 0, 0, 0.6);
+  }
+
+  .actions {
+    border-top-color: var(--doorkeeper-border);
+  }
+
+  .separator {
+    color: var(--doorkeeper-border);
+  }
+
+  /* Bootstrap utilities, which are `!important` there too */
+
+  .border-bottom {
+    border-bottom-color: var(--doorkeeper-border) !important;
+  }
+
+  .bg-light {
+    background-color: var(--doorkeeper-surface-raised) !important;
+  }
+
+  .text-muted,
+  .text-secondary {
+    color: var(--doorkeeper-text-muted) !important;
+  }
+
+  .text-info {
+    color: var(--doorkeeper-info) !important;
+  }
+
+  code {
+    color: var(--doorkeeper-code);
+  }
+
+  pre {
+    color: var(--doorkeeper-text);
+  }
+
+  /* Tables */
+
+  .table {
+    color: var(--doorkeeper-text);
+  }
+
+  .table th,
+  .table td,
+  .table thead th {
+    border-color: var(--doorkeeper-border);
+  }
+
+  .table-striped tbody tr:nth-of-type(odd) {
+    background-color: rgba(255, 255, 255, 0.05);
+  }
+
+  /* Forms */
+
+  .form-control,
+  .form-control:focus {
+    background-color: var(--doorkeeper-surface);
+    border-color: var(--doorkeeper-border);
+    color: var(--doorkeeper-text);
+  }
+
+  .form-control:focus {
+    border-color: var(--doorkeeper-link);
+  }
+
+  .form-control::placeholder {
+    color: var(--doorkeeper-text-muted);
+  }
+
+  .form-control.is-invalid,
+  .form-control.is-invalid:focus {
+    border-color: var(--doorkeeper-danger);
+  }
+
+  .invalid-feedback {
+    color: var(--doorkeeper-danger);
+  }
+
+  /* Alerts */
+
+  .alert-info {
+    background-color: #032830;
+    border-color: #087990;
+    color: #6edff6;
+  }
+
+  .alert-danger {
+    background-color: #2c0b0e;
+    border-color: #842029;
+    color: #ea868f;
+  }
+}
