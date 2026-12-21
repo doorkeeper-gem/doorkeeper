@@ -258,6 +258,15 @@ RSpec.describe "Client Credentials Request" do
   end
 
   context "when request is invalid" do
+    it "returns a matching Basic challenge for failed HTTP Basic authentication (RFC 6749 §5.2)" do
+      config_is_set(:realm, 'Example "A\B"')
+      post token_endpoint_url, params: { grant_type: "client_credentials" }, headers: authorization(client.uid, "wrong")
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(json_response).to include("error" => "invalid_client")
+      expect(response.headers["WWW-Authenticate"]).to eq('Basic realm="Example \"A\\\\B\""')
+    end
+
     it "does not authorize the client and returns the error" do
       headers = {}
       params  = { grant_type: "client_credentials" }
@@ -316,6 +325,7 @@ RSpec.describe "Client Credentials Request" do
       end.not_to change(Doorkeeper::AccessToken, :count)
 
       expect(response.status).to eq(401)
+      expect(response.headers["WWW-Authenticate"]).to eq('Basic realm="Doorkeeper"')
       expect(json_response).to match(
         "error" => "invalid_client",
         "error_description" => translated_error_message(:invalid_client),

@@ -10,6 +10,8 @@ module Doorkeeper
 
     def create
       headers.merge!(authorize_response.headers)
+      set_basic_challenge if basic_authentication_failed?
+
       render json: authorize_response.body,
              status: authorize_response.status
     end
@@ -54,13 +56,27 @@ module Doorkeeper
       render_invalid_client
     end
 
-    # RFC 7009 §2.2.1 delegates to RFC 6749 §5.2. A failed HTTP Basic
-    # attempt requires a matching challenge, even for an unknown token.
+    def basic_credentials?
+      ::ActionController::HttpAuthentication::Basic.has_basic_credentials?(request)
+    end
+
+    def basic_authentication_failed?
+      authorize_response.is_a?(OAuth::ErrorResponse) &&
+        authorize_response.name == :invalid_client &&
+        basic_credentials?
+    end
+
+    # RFC 6749 §5.2 requires a matching challenge for failed HTTP Basic
+    # authentication, including on revocation (RFC 7009 §2.2.1).
+    def set_basic_challenge
+      realm = Doorkeeper.config.realm.to_s.gsub(/["\\]/) { |char| "\\#{char}" }
+      headers["WWW-Authenticate"] = %(Basic realm="#{realm}")
+    end
+
     def render_invalid_client
       error = OAuth::ErrorResponse.new(name: :invalid_client)
-      if ActionController::HttpAuthentication::Basic.has_basic_credentials?(request)
-        realm = Doorkeeper.config.realm.to_s.gsub(/["\\]/) { |char| "\\#{char}" }
-        headers["WWW-Authenticate"] = %(Basic realm="#{realm}")
+      if basic_credentials?
+        set_basic_challenge
         render json: error.body, status: :unauthorized
       else
         render json: error.body, status: :bad_request
