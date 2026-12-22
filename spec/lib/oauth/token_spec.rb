@@ -204,6 +204,12 @@ RSpec.describe Doorkeeper::OAuth::Token do
       expect(token).to eq("SomeToken")
     end
 
+    it "returns token when more than one space follows the scheme" do
+      request = double authorization: "Bearer   SomeToken"
+      token   = described_class.from_bearer_authorization(request)
+      expect(token).to eq("SomeToken")
+    end
+
     it "does not return token if authorization is not bearer" do
       request = double authorization: "MAC SomeToken"
       token   = described_class.from_bearer_authorization(request)

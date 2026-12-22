@@ -16,6 +16,7 @@ User-visible changes worth mentioning.
 - [#2031] Preserve whitespace-only `state` values in authorization responses to follow RFC 6749.
 - [#2035] `/oauth/token` now returns `400 invalid_scope` for client credentials requests with malformed `scope` strings, such as those containing leading, trailing, or repeated spaces, tabs, double quotes, or backslashes. An empty `scope` is still treated as omitted (RFC 6749 §§3.2, 3.3, 5.2).
 - [#2033] `scopes_by_grant_type` now also applies when grant types are given as string keys, which were silently ignored before.
+- [#2034] Bearer tokens in the `Authorization` header are now read when more than one space follows the scheme (RFC 6750 §2.1).
 - [#2030] Authorization redirects now preserve registered query parameters with empty or whitespace-only values when adding response parameters (RFC 6749 §3.1.2).
 - [#2029] `/oauth/token` now sends a Basic challenge in `WWW-Authenticate` when a grant strategy returns `invalid_client` for HTTP Basic credentials (RFC 6749 §5.2). Raised exceptions still use the existing error handlers.
 - [#2027] The authorization endpoint now returns `invalid_scope` instead of `invalid_request` when the client omits `scope` and no default scopes are configured (RFC 6749 §3.3).
