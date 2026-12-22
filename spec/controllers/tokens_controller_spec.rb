@@ -175,6 +175,47 @@ RSpec.describe Doorkeeper::TokensController, type: :controller do
   end
 
   describe "POST #create with custom error" do
+    context "when the host handles InvalidClient" do
+      controller(described_class) do
+        rescue_from Doorkeeper::Errors::InvalidClient do
+          render json: { error: "custom_client_error" }, status: :unauthorized
+        end
+      end
+
+      it "lets the host's rescue_from handler render the response" do
+        error = Doorkeeper::OAuth::ErrorResponse.new(name: :invalid_client)
+        allow(controller).to receive(:strategy).and_raise(Doorkeeper::Errors::InvalidClient.new(error))
+
+        post :create
+
+        expect(json).to eq("error" => "custom_client_error")
+      end
+    end
+
+    it "preserves the Bearer challenge for an invalid token even when Basic credentials are present" do
+      request.headers["Authorization"] = ActionController::HttpAuthentication::Basic.encode_credentials(client.uid, "wrong")
+      error = Doorkeeper::OAuth::InvalidTokenResponse.new
+      allow(controller).to receive(:authorize_response).and_return(error)
+
+      post :create
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.headers["WWW-Authenticate"]).to eq(error.headers["WWW-Authenticate"])
+    end
+
+    it "passes raised InvalidClient errors to handle_token_exception even with Basic credentials" do
+      request.headers["Authorization"] = ActionController::HttpAuthentication::Basic.encode_credentials(client.uid, "wrong")
+      error = Doorkeeper::OAuth::ErrorResponse.new(name: :invalid_client)
+      exception = Doorkeeper::Errors::InvalidClient.new(error)
+      allow(controller).to receive(:strategy).and_raise(exception)
+      expect(controller).to receive(:handle_token_exception).with(exception).and_call_original
+
+      post :create
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(json).to include("error" => "invalid_client")
+    end
+
     it "returns the error response with a custom message" do
       # I18n looks for `doorkeeper.errors.messages.custom_message` in locale files
       custom_message = "my_message"
