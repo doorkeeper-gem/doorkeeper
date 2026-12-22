@@ -46,11 +46,14 @@ module Doorkeeper
     # no resource owner, which is what the client credentials flow issues.
     # #index would list every application holding one and #destroy would
     # revoke them, for a caller that never authenticated. So refuse the
-    # request rather than treat "nobody" as an owner. Only this controller is
-    # guarded; `authenticate_resource_owner!` itself is left alone because
-    # AuthorizationsController shapes its own response around the owner.
+    # request rather than treat "nobody" as an owner. "Nobody" is whoever
+    # would be stored as no owner, not only nil: an unsaved record or a null
+    # object scopes to the very same records (see #resource_owner_present?).
+    # `authenticate_resource_owner!` itself is left alone because
+    # AuthorizationsController shapes its own response around the owner, and
+    # guards the actions that grant.
     def validate_resource_owner
-      head :unauthorized unless current_resource_owner
+      head :unauthorized unless resource_owner_present?
     end
   end
 end
