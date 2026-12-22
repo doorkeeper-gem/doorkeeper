@@ -16,6 +16,15 @@ feature "Implicit Grant Flow Errors" do
     access_token_should_not_exist
   end
 
+  scenario "preserves a state consisting only of spaces in the error fragment" do
+    url = authorization_endpoint_url(client: @client, response_type: "token")
+    visit "#{url}&state=%20"
+    click_on "Deny"
+
+    fragment = Rack::Utils.parse_query(current_uri.fragment)
+    expect(fragment).to include("error" => "access_denied", "state" => " ")
+  end
+
   context "when validate client_id param" do
     scenario "displays invalid_client error for invalid client_id" do
       visit authorization_endpoint_url(client_id: "invalid", response_type: "token")

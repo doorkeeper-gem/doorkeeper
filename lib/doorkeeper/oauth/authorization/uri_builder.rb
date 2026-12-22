@@ -27,7 +27,14 @@ module Doorkeeper
           private
 
           def response_parameters(parameters)
-            parameters.reject { |_, value| value.blank? }
+            parameters.reject { |key, value| omit_parameter?(key, value) }
+          end
+
+          # RFC 6749 Appendix A.5 allows spaces in state, even as the entire value.
+          def omit_parameter?(key, value)
+            return value.empty? if key.to_s == "state" && value.is_a?(String)
+
+            value.blank?
           end
         end
       end

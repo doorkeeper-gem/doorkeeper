@@ -164,6 +164,21 @@ feature "Authorization Code Flow" do
     url_should_not_have_param("code_challenge_method")
   end
 
+  scenario "preserves a state consisting only of spaces" do
+    visit "#{authorization_endpoint_url(client: @client)}&state=+%20"
+    click_on "Authorize"
+
+    url_should_have_param("code", Doorkeeper::AccessGrant.first.token)
+    url_should_have_param("state", "  ")
+  end
+
+  scenario "treats an empty state as omitted" do
+    visit "#{authorization_endpoint_url(client: @client)}&state="
+    click_on "Authorize"
+
+    url_should_not_have_param("state")
+  end
+
   # Regression spec for https://github.com/doorkeeper-gem/doorkeeper/issues/1554
   #
   # RFC 6749 §4.1.2 requires the authorization response to carry the state
