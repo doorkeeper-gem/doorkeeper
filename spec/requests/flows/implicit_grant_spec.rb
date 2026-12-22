@@ -21,6 +21,15 @@ feature "Implicit Grant Flow (feature spec)" do
     i_should_be_on_client_callback @client
   end
 
+  scenario "preserves a state consisting only of spaces in the fragment" do
+    url = authorization_endpoint_url(client: @client, response_type: "token")
+    visit "#{url}&state=++"
+    click_on "Authorize"
+
+    fragment = Rack::Utils.parse_query(current_uri.fragment)
+    expect(fragment["state"]).to eq("  ")
+  end
+
   context "when application scopes are present and no scope is passed" do
     background do
       @client.update(scopes: "public write read")

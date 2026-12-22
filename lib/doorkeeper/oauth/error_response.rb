@@ -54,7 +54,9 @@ module Doorkeeper
           # out-of-band flows - which render to the user instead of redirecting
           # to the client - do not carry it. Blank values are dropped below.
           iss: (@issuer if redirectable?),
-        }.reject { |_, v| v.blank? }
+        }.reject do |key, value|
+          key == :state && value.is_a?(String) ? value.empty? : value.blank?
+        end
       end
 
       def status

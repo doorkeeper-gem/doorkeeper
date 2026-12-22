@@ -47,6 +47,14 @@ feature "Authorization Code Flow Errors" do
       url_should_have_param "state", "return-this"
     end
 
+    scenario "preserves a state consisting only of spaces on denial" do
+      visit "#{authorization_endpoint_url(client: @client)}&state=+"
+      click_on "Deny"
+
+      url_should_have_param "error", "access_denied"
+      url_should_have_param "state", " "
+    end
+
     # RFC 9207: an authorization error response redirected back to the client
     # must carry the issuer when one is configured.
     scenario "redirects with iss when an issuer is configured" do
