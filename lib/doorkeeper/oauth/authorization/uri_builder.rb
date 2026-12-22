@@ -10,32 +10,24 @@ module Doorkeeper
           def uri_with_query(url, parameters = {})
             uri = URI.parse(url)
             original_query = Rack::Utils.parse_query(uri.query)
-            # `parse_query` yields string keys while `parameters` uses symbol
-            # keys, so a naive merge cannot dedupe a collision (e.g. a registered
-            # redirect_uri already carrying `state`) and would emit the param
-            # twice. Normalize keys so the response parameters win over any
-            # same-named query already present in the redirect_uri. Blank
-            # response parameters are dropped before the merge: they carry no
-            # value to respond with, and letting them clobber a same-named
-            # registered parameter would violate RFC 6749 §3.1.2 (the registered
-            # query component "MUST be retained when adding additional query
-            # parameters").
-            parameters = parameters.transform_keys(&:to_s).reject { |_, value| value.blank? }
-            uri.query = build_query(original_query.merge(parameters))
+            # RFC 6749 §3.1.2 requires retaining the registered query, including
+            # empty values. Filter only the response and match Rack's string keys
+            # so a supplied response parameter replaces a same-named entry once.
+            response = response_parameters(parameters.transform_keys(&:to_s))
+            uri.query = Rack::Utils.build_query(original_query.merge(response))
             uri.to_s
           end
 
           def uri_with_fragment(url, parameters = {})
             uri = URI.parse(url)
-            uri.fragment = build_query(parameters)
+            uri.fragment = Rack::Utils.build_query(response_parameters(parameters))
             uri.to_s
           end
 
           private
 
-          def build_query(parameters = {})
-            parameters.reject! { |_, value| value.blank? }
-            Rack::Utils.build_query(parameters)
+          def response_parameters(parameters)
+            parameters.reject { |_, value| value.blank? }
           end
         end
       end

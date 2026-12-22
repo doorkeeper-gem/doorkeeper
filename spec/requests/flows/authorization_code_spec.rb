@@ -25,6 +25,16 @@ feature "Authorization Code Flow" do
     url_should_not_have_param("iss")
   end
 
+  scenario "preserves an empty query parameter in the registered redirect URI" do
+    @client.update!(redirect_uri: "https://app.com/callback?tenant=&page=1")
+    visit authorization_endpoint_url(client: @client)
+    click_on "Authorize"
+
+    url_should_have_param("tenant", "")
+    url_should_have_param("page", "1")
+    url_should_have_param("code", Doorkeeper::AccessGrant.first.token)
+  end
+
   # RFC 9207: a successful authorization response carries the issuer when one
   # is configured.
   scenario "resource owner authorizes the client with an issuer configured" do

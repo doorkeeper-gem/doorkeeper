@@ -20,6 +20,14 @@ RSpec.describe Doorkeeper::OAuth::Authorization::URIBuilder do
       expect(uri).to match(/parameter=value/)
     end
 
+    it "retains empty and space-only values in the registered query while omitting empty response parameters" do
+      uri = described_class.uri_with_query("https://example.com/cb?empty=&space=+&page=1", code: "abc", state: "")
+
+      expect(Rack::Utils.parse_query(URI.parse(uri).query)).to eq(
+        "empty" => "", "space" => " ", "page" => "1", "code" => "abc",
+      )
+    end
+
     it "does not duplicate a parameter already present in the original query" do
       uri = described_class.uri_with_query "http://example.com/?state=fixed", code: "abc", state: "user-state"
       raw_query = URI.parse(uri).query
