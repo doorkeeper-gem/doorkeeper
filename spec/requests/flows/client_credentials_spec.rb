@@ -282,6 +282,41 @@ RSpec.describe "Client Credentials Request" do
     end
   end
 
+  describe "scope syntax (RFC 6749 §3.3)" do
+    let(:headers) { authorization client.uid, client.secret }
+
+    before do
+      default_scopes_exist :read
+      optional_scopes_exist :write, "read+write"
+    end
+
+    ["read\twrite", "read\nwrite", "read\rwrite", "read  write", " read", "read ", " "].each do |scope|
+      it "rejects #{scope.inspect} without issuing a token" do
+        expect do
+          post token_endpoint_url, params: { grant_type: "client_credentials", scope: scope }, headers: headers
+        end.not_to change(Doorkeeper::AccessToken, :count)
+
+        expect(response).to have_http_status(:bad_request)
+        expect(json_response).to include("error" => "invalid_scope")
+      end
+    end
+
+    it "uses the default scopes for an empty scope parameter" do
+      post token_endpoint_url, params: { grant_type: "client_credentials", scope: "" }, headers: headers
+
+      expect(response).to have_http_status(:ok)
+      expect(json_response["scope"]).to eq("read")
+    end
+
+    it "distinguishes a form-encoded space from a literal plus in a scope token" do
+      post token_endpoint_url, params: "grant_type=client_credentials&scope=read+write", headers: headers
+      expect(json_response["scope"]).to eq("read write")
+
+      post token_endpoint_url, params: "grant_type=client_credentials&scope=read%2Bwrite", headers: headers
+      expect(json_response["scope"]).to eq("read+write")
+    end
+  end
+
   context "when the scope parameter is not a string (e.g. scope[a]=b)" do
     it "responds with invalid_request instead of a 500 (RFC 6749 §3.3)" do
       headers = authorization client.uid, client.secret
