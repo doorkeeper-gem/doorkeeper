@@ -25,6 +25,20 @@ module Doorkeeper
         @current_resource_owner ||= instance_eval(&Doorkeeper.config.authenticate_resource_owner)
       end
 
+      # Whether +current_resource_owner+ names somebody, decided on what a
+      # grant or a token would store as its owner: the id of the record the
+      # authenticator answered, or the answer itself when it is a bare id.
+      #
+      # Truthiness does not decide it. A record that was never saved, a null
+      # object whose id is nil and an empty string are all truthy, and all of
+      # them store no owner, exactly as nil does.
+      def resource_owner_present?
+        resource_owner = current_resource_owner
+        resource_owner_id = resource_owner.respond_to?(:id) ? resource_owner.id : resource_owner
+
+        resource_owner_id.present?
+      end
+
       def resource_owner_from_credentials
         instance_eval(&Doorkeeper.config.resource_owner_from_credentials)
       end
