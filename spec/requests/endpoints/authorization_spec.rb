@@ -108,12 +108,15 @@ feature "Authorization endpoint" do
         i_should_not_see "Authorize"
         i_should_see_translated_invalid_request_error_message :missing_param, :response_type
       end
+    end
 
-      scenario "displays invalid_request error when missing scope param and authorization server has no default scopes" do
-        config_is_set(:default_scopes, [])
-        visit authorization_endpoint_url(client: @client, response_type: "code", scope: "")
+    %w[code token].each do |response_type|
+      scenario "displays invalid_scope when scope is omitted without defaults for response_type=#{response_type}" do
+        config_is_set(:grant_flows, %w[authorization_code implicit])
+        config_is_set(:default_scopes, Doorkeeper::OAuth::Scopes.new)
+        visit authorization_endpoint_url(client: @client, response_type: response_type)
         i_should_not_see "Authorize"
-        i_should_see_translated_invalid_request_error_message :missing_param, :scope
+        i_should_see_translated_error_message :invalid_scope
       end
     end
 

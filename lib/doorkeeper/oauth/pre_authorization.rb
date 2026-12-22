@@ -159,11 +159,7 @@ module Doorkeeper
       end
 
       def validate_params
-        @missing_param = if response_type.blank?
-                           :response_type
-                         elsif @scope.blank? && server.default_scopes.blank?
-                           :scope
-                         end
+        @missing_param = :response_type if response_type.blank?
 
         return false unless @missing_param.nil?
 
