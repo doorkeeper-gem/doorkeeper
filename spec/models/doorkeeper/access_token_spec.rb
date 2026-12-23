@@ -1244,6 +1244,121 @@ RSpec.describe Doorkeeper::AccessToken do
 
       expect(described_class.find_matching_token(nil, nil, nil, scopes)).to be_nil
     end
+
+    context "with candidate tokens spread over several batches" do
+      let(:application) { FactoryBot.create :application }
+      let(:resource_owner) { FactoryBot.create :resource_owner }
+      let(:scopes) { Doorkeeper::OAuth::Scopes.from_string("public write") }
+      let(:relation) { described_class.authorized_tokens_for(application.id, resource_owner) }
+
+      before do
+        Doorkeeper.configure do
+          orm DOORKEEPER_ORM
+          token_lookup_batch_size 2
+        end
+        default_scopes_exist(*scopes.all)
+      end
+
+      def create_token(**attributes)
+        FactoryBot.create :access_token, application: application, resource_owner_id: resource_owner.id,
+                                         resource_owner_type: resource_owner.class.name,
+                                         scopes: scopes.to_s, **attributes
+      end
+
+      it "returns the newest matching token, wherever its batch comes" do
+        create_token(created_at: 3.days.ago)
+        newest = create_token(created_at: 1.hour.ago)
+        create_token(created_at: 2.days.ago)
+        create_token(created_at: 1.day.ago)
+        create_token(scopes: "public")
+
+        expect(described_class.find_matching_token(relation, application, nil, scopes)).to eq(newest)
+      end
+
+      it "returns the first token found among matching tokens created at the same time" do
+        created_at = 1.day.ago.change(usec: 0)
+        first = create_token(created_at: created_at)
+        create_token(created_at: created_at)
+        create_token(created_at: created_at)
+
+        expect(described_class.find_matching_token(relation, application, nil, scopes)).to eq(first)
+      end
+
+      it "ignores unrelated candidates with nil created_at and keeps the first when matching tokens have nil created_at" do
+        matched = create_token(created_at: 1.day.ago)
+        unrelated_nil = double("Token", scopes: Doorkeeper::OAuth::Scopes.from_string("public"), created_at: nil)
+        allow(described_class).to receive(:find_access_token_in_batches).and_yield([matched, unrelated_nil])
+
+        expect(described_class.find_matching_token(relation, application, nil, scopes)).to eq(matched)
+
+        first_nil = double("Token", scopes: scopes, created_at: nil)
+        second_nil = double("Token", scopes: scopes, created_at: nil)
+        allow(described_class).to receive(:find_access_token_in_batches).and_yield([first_nil, second_nil])
+
+        expect(described_class.find_matching_token(relation, application, nil, scopes)).to eq(first_nil)
+      end
+
+      it "returns nil when scopes is nil and no tokens exist" do
+        expect(described_class.find_matching_token(relation, application, nil, nil)).to be_nil
+      end
+
+      it "validates the requested scopes once rather than for each candidate" do
+        3.times { create_token }
+        expect(Doorkeeper::OAuth::Helpers::ScopeChecker).to receive(:valid?).once.and_call_original
+
+        expect(described_class.find_matching_token(relation, application, nil, scopes)).to be_present
+      end
+
+      it "returns nil without loading any token when the requested scopes are invalid" do
+        invalid_scopes = Doorkeeper::OAuth::Scopes.from_string("public admin")
+        create_token(scopes: invalid_scopes.to_s)
+        expect(described_class).not_to receive(:find_access_token_in_batches)
+
+        expect(described_class.find_matching_token(relation, application, nil, invalid_scopes)).to be_nil
+      end
+
+      it "only calls the filter block for candidates newer than the current match" do
+        older = create_token(created_at: 2.days.ago)
+        newer = create_token(created_at: 1.day.ago)
+        create_token(created_at: 3.days.ago)
+        filtered = []
+
+        token = described_class.find_matching_token(relation, application, nil, scopes) do |candidate|
+          filtered << candidate
+        end
+
+        expect(token).to eq(newer)
+        expect(filtered).to eq([older, newer])
+      end
+
+      context "when the model overrides .scopes_match?" do
+        let(:model) do
+          superset_model = Class.new(described_class) do
+            # Matches any token holding at least the requested scopes.
+            def self.scopes_match?(token_scopes, param_scopes, _app_scopes)
+              param_scopes.all? { |scope| token_scopes.exists?(scope) }
+            end
+          end
+          stub_const("SupersetScopesAccessToken", superset_model)
+        end
+        let(:relation) { model.authorized_tokens_for(application.id, resource_owner) }
+
+        it "calls the override with the token, requested and application scopes" do
+          token = create_token(scopes: "public write")
+          requested = Doorkeeper::OAuth::Scopes.from_string("public")
+          expect(model).to receive(:scopes_match?).with(token.scopes, requested, application.scopes).and_call_original
+
+          expect(model.find_matching_token(relation, application, nil, requested)).to have_attributes(id: token.id)
+        end
+
+        it "still lets the override decide when the requested scopes are not valid" do
+          token = create_token(scopes: "public admin")
+          requested = Doorkeeper::OAuth::Scopes.from_string("admin")
+
+          expect(model.find_matching_token(relation, application, nil, requested)).to have_attributes(id: token.id)
+        end
+      end
+    end
   end
 
   describe ".matching_token_for" do
@@ -1268,6 +1383,25 @@ RSpec.describe Doorkeeper::AccessToken do
       token = FactoryBot.create :access_token, default_attributes
       last_token = described_class.matching_token_for(application, resource_owner, scopes)
       expect(last_token).to eq(token)
+    end
+
+    it "accepts scopes given as a String" do
+      token = FactoryBot.create :access_token, default_attributes
+      expect(described_class.matching_token_for(application, resource_owner, "write public")).to eq(token)
+    end
+
+    it "preserves empty-scope matching for an empty String" do
+      token = FactoryBot.create :access_token, default_attributes.merge(scopes: "")
+      expect(described_class.matching_token_for(application, resource_owner, "")).to eq(token)
+    end
+
+    it "rejects String scopes containing tab, carriage return, or newline" do
+      FactoryBot.create :access_token, default_attributes
+      FactoryBot.create :access_token, default_attributes.merge(scopes: "")
+
+      ["write\tpublic", "write\rpublic", "write\npublic", "\t", "\r", "\n"].each do |invalid_scope_str|
+        expect(described_class.matching_token_for(application, resource_owner, invalid_scope_str)).to be_nil
+      end
     end
 
     it "accepts nil as resource owner" do
