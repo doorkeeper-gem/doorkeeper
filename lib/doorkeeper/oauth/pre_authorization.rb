@@ -23,6 +23,7 @@ module Doorkeeper
       validate :params, error: Errors::InvalidRequest
       validate :response_type, error: Errors::UnsupportedResponseType
       validate :response_mode, error: Errors::UnsupportedResponseMode
+      validate :scope_syntax, error: Errors::InvalidScope
       validate :scopes, error: Errors::InvalidScope
       validate :code_challenge, error: Errors::InvalidRequest
       validate :code_challenge_method, error: Errors::InvalidCodeChallengeMethod
@@ -194,6 +195,12 @@ module Doorkeeper
         end
 
         authorization_response_flow.matches_response_mode?(response_mode)
+      end
+
+      def validate_scope_syntax
+        return true unless code_issuing_response_type?
+
+        Helpers::ScopeChecker.valid_syntax?(@scope)
       end
 
       def validate_scopes

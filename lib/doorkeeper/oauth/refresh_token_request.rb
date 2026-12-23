@@ -9,6 +9,7 @@ module Doorkeeper
       validate :token,        error: Errors::InvalidGrant
       validate :client,       error: Errors::InvalidClient
       validate :client_match, error: Errors::InvalidGrant
+      validate :scope_syntax, error: Errors::InvalidScope
       validate :scope,        error: Errors::InvalidScope
       validate :resource_indicators, error: Errors::InvalidTarget
 
@@ -256,6 +257,10 @@ module Doorkeeper
         return true if refresh_token.application_id.blank?
 
         client && refresh_token.application_id == client.id
+      end
+
+      def validate_scope_syntax
+        ScopeChecker.valid_syntax?(@original_scopes)
       end
 
       def validate_scope

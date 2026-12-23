@@ -4,6 +4,19 @@ module Doorkeeper
   module OAuth
     module Helpers
       module ScopeChecker
+        # RFC 6749 §3.3: scope = scope-token *( SP scope-token )
+        SCOPE_TOKEN = /[\x21\x23-\x5B\x5D-\x7E]+/
+        SCOPE_PATTERN = /\A#{SCOPE_TOKEN}(?: #{SCOPE_TOKEN})*\z/
+
+        # Check the decoded parameter before defaulting or splitting it. Only
+        # an empty value counts as omitted (RFC 6749 §§3.1 and 3.2).
+        def self.valid_syntax?(scope)
+          return true if scope.nil? || scope == ""
+          raise Errors::InvalidScopeParameter unless scope.is_a?(String)
+
+          SCOPE_PATTERN.match?(scope)
+        end
+
         class Validator
           attr_reader :parsed_scopes, :scope_str
 

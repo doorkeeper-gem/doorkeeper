@@ -3,6 +3,17 @@
 require "spec_helper"
 
 RSpec.describe Doorkeeper::OAuth::Helpers::ScopeChecker do
+  describe ".valid_syntax?" do
+    it "accepts scope tokens containing the punctuation allowed by RFC 6749 §3.3" do
+      expect(described_class.valid_syntax?("!#[ ]~ read+write user:123")).to be(true)
+    end
+
+    it "distinguishes malformed scope strings from non-string parameters" do
+      expect(described_class.valid_syntax?("read\twrite")).to be(false)
+      expect { described_class.valid_syntax?(%w[read write]) }.to raise_error(Doorkeeper::Errors::InvalidScopeParameter)
+    end
+  end
+
   describe ".valid?" do
     let(:server_scopes) { Doorkeeper::OAuth::Scopes.new }
 

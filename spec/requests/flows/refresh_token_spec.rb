@@ -635,7 +635,7 @@ RSpec.describe "Refresh Token Flow" do
     end
   end
 
-  describe "refreshing the token with '+' in the scope parameter" do
+  describe "scope syntax when refreshing a token" do
     before do
       @token = FactoryBot.create(
         :access_token,
@@ -645,6 +645,25 @@ RSpec.describe "Refresh Token Flow" do
         use_refresh_token: true,
         scopes: "public write",
       )
+    end
+
+    ["public  write", " public", "public ", " "].each do |scope|
+      it "rejects #{scope.inspect} without issuing a token" do
+        params = refresh_token_endpoint_params(client: @client, refresh_token: @token.refresh_token)
+        expect do
+          post refresh_token_endpoint_url, params: params.merge(scope: scope)
+        end.not_to change(Doorkeeper::AccessToken, :count)
+
+        expect(response).to have_http_status(:bad_request)
+        expect(json_response).to include("error" => "invalid_scope")
+      end
+    end
+
+    it "keeps the granted scopes for an empty scope parameter" do
+      post refresh_token_endpoint_url, params: raw_form_refresh_params(scope: "")
+
+      expect(response).to have_http_status(:ok)
+      expect(json_response["scope"]).to eq("public write")
     end
 
     it "treats '+' between scopes as an encoded space" do
