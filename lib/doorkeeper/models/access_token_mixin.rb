@@ -196,8 +196,9 @@ module Doorkeeper
       # has huge amount of associated records.
       #
       # ActiveRecord 5.x - 6.x ignores custom ordering so we can't perform a
-      # database sort by created_at, so we need to load all the matching records,
-      # sort them and find latest one.
+      # database sort by created_at. Only the newest matching record seen so
+      # far is kept while the batches are scanned, so memory stays bounded by
+      # the batch size.
       #
       # @param relation [ActiveRecord::Relation]
       #   Access tokens relation
@@ -211,27 +212,90 @@ module Doorkeeper
       #   A nil value will ignore custom attributes, while an empty hash will
       #   only match tokens that have no custom attributes set.
       #
+      # @yield [token] optional additional predicate a token must satisfy to
+      #   count as a match. It is not called for tokens that are not newer
+      #   than the current match.
+      #
       # @return [Doorkeeper::AccessToken, nil] Access Token instance or
       #   nil if matching record was not found
       #
       def find_matching_token(relation, application, custom_attributes, scopes, &filter)
         return nil unless relation
 
-        matching_tokens = []
+        scopes_matcher = scopes_matcher_for(scopes, application&.scopes)
+        return nil unless scopes_matcher
+
+        matching_token = nil
         batch_size = Doorkeeper.configuration.token_lookup_batch_size
 
         find_access_token_in_batches(relation, batch_size: batch_size) do |batch|
-          tokens = batch.select do |token|
-            scopes_match?(token.scopes, scopes, application&.scopes) &&
-              custom_attributes_match?(token, custom_attributes) &&
-              (filter.nil? || filter.call(token))
-          end
+          batch.each do |token|
+            # Ties on created_at keep the token found first.
+            next if matching_token && older_or_tied?(token, matching_token)
+            next unless candidate_matches?(token, scopes_matcher, custom_attributes, &filter)
 
-          matching_tokens.concat(tokens)
+            matching_token = select_newer_match(matching_token, token)
+          end
         end
 
-        matching_tokens.max_by(&:created_at)
+        matching_token
       end
+
+      def older_or_tied?(candidate, current)
+        return true if candidate.created_at.nil? && current.created_at.nil?
+        return false if candidate.created_at.nil? || current.created_at.nil?
+
+        candidate.created_at <= current.created_at
+      end
+      private :older_or_tied?
+
+      def select_newer_match(current, candidate)
+        return candidate if current.nil?
+
+        if candidate.created_at.nil? || current.created_at.nil?
+          raise ArgumentError, "comparison of #{candidate.created_at.class} with #{current.created_at.class} failed"
+        end
+
+        candidate
+      end
+      private :select_newer_match
+
+      def candidate_matches?(token, scopes_matcher, custom_attributes)
+        scopes_matcher.call(token.scopes) &&
+          custom_attributes_match?(token, custom_attributes) &&
+          (!block_given? || yield(token))
+      end
+      private :candidate_matches?
+
+      # Builds the predicate `find_matching_token` applies to the scopes of
+      # each candidate token, or returns nil when no token can match.
+      #
+      # Whether the requested scopes are valid does not depend on the
+      # candidate, so with the stock `scopes_match?` they are validated once
+      # here. A model that overrides `scopes_match?` has it called for each
+      # candidate that is not skipped by timestamp ordering.
+      def scopes_matcher_for(scopes, app_scopes)
+        normalized_scopes = scopes.is_a?(String) ? Doorkeeper::OAuth::Scopes.from_string(scopes) : scopes
+
+        if normalized_scopes.nil? || method(:scopes_match?).owner != Doorkeeper::AccessTokenMixin::ClassMethods
+          return ->(token_scopes) { scopes_match?(token_scopes, normalized_scopes, app_scopes) }
+        end
+
+        return nil unless valid_scope_input?(scopes, normalized_scopes, app_scopes)
+
+        requested = normalized_scopes.sort
+        ->(token_scopes) { token_scopes.sort == requested }
+      end
+      private :scopes_matcher_for
+
+      def valid_scope_input?(raw_scopes, normalized_scopes, app_scopes)
+        if normalized_scopes.empty?
+          !(raw_scopes.is_a?(String) && raw_scopes.match?(/[\n\r\t]/))
+        else
+          requested_scopes_valid?(raw_scopes, app_scopes)
+        end
+      end
+      private :valid_scope_input?
 
       # Checks whether a candidate token for reuse matches the refresh token
       # requirement of the current request.
@@ -322,13 +386,17 @@ module Doorkeeper
       def scopes_match?(token_scopes, param_scopes, app_scopes)
         return true if token_scopes.empty? && param_scopes.empty?
 
-        (token_scopes.sort == param_scopes.sort) &&
-          Doorkeeper::OAuth::Helpers::ScopeChecker.valid?(
-            scope_str: param_scopes.to_s,
-            server_scopes: Doorkeeper.config.scopes,
-            app_scopes: app_scopes,
-          )
+        (token_scopes.sort == param_scopes.sort) && requested_scopes_valid?(param_scopes, app_scopes)
       end
+
+      def requested_scopes_valid?(param_scopes, app_scopes)
+        Doorkeeper::OAuth::Helpers::ScopeChecker.valid?(
+          scope_str: param_scopes.to_s,
+          server_scopes: Doorkeeper.config.scopes,
+          app_scopes: app_scopes,
+        )
+      end
+      private :requested_scopes_valid?
 
       # Checks whether the token custom attribute values match the custom
       # attributes from the parameters.
