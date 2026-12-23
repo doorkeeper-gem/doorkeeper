@@ -7,10 +7,6 @@ module Doorkeeper
         include Validations
         include OAuth::Helpers
 
-        # RFC 6749 §3.3: scope = scope-token *( SP scope-token )
-        SCOPE_TOKEN = /[\x21\x23-\x5B\x5D-\x7E]+/
-        SCOPE_PATTERN = /\A#{SCOPE_TOKEN}(?: #{SCOPE_TOKEN})*\z/
-
         validate :client, error: Errors::InvalidClient
         validate :client_supports_grant_flow, error: Errors::UnauthorizedClient
         validate :scope_syntax, error: Errors::InvalidScope
@@ -39,13 +35,8 @@ module Doorkeeper
           )
         end
 
-        # Check the decoded parameter before Scopes.from_string collapses whitespace.
         def validate_scope_syntax
-          scope = @request.original_scopes
-          return true if scope.nil? || scope == ""
-          raise Errors::InvalidScopeParameter unless scope.is_a?(String)
-
-          SCOPE_PATTERN.match?(scope)
+          ScopeChecker.valid_syntax?(@request.original_scopes)
         end
 
         def validate_scopes

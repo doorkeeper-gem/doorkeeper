@@ -38,6 +38,7 @@ RSpec.describe Doorkeeper::OAuth::PreAuthorization do
       params
       response_type
       response_mode
+      scope_syntax
       scopes
       code_challenge
       code_challenge_method
@@ -714,6 +715,12 @@ RSpec.describe Doorkeeper::OAuth::PreAuthorization do
           attributes[:response_type] = "id_token token"
         end
 
+        it "keeps the existing scope handling for implicit-only responses" do
+          attributes[:scope] = "public  profile"
+
+          expect(pre_auth).to be_authorizable
+        end
+
         it "accepts the request without a code_challenge" do
           attributes.delete(:code_challenge)
 
@@ -744,6 +751,15 @@ RSpec.describe Doorkeeper::OAuth::PreAuthorization do
           )
           allow(server).to receive(:grant_flows).and_return(%w[hybrid])
           attributes[:response_type] = "code id_token"
+        end
+
+        it "rejects malformed scope syntax even when both scopes are allowed" do
+          attributes[:scope] = "public  profile"
+          attributes[:code_challenge] = "a45a9fea-0676-477e-95b1-a40f72ac3cfb"
+          attributes[:code_challenge_method] = "plain"
+
+          expect(pre_auth).not_to be_authorizable
+          expect(pre_auth.error).to eq(Doorkeeper::Errors::InvalidScope)
         end
 
         it "does not accept the request without a code_challenge" do

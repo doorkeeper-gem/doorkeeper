@@ -676,6 +676,22 @@ feature "Authorization Code Flow" do
       access_grant_should_have_scopes :public
     end
 
+    scenario "an empty scope uses the default scopes" do
+      visit "#{authorization_endpoint_url(client: @client)}&scope="
+      click_on "Authorize"
+      access_grant_should_have_scopes :public
+    end
+
+    ["public  write", " public", "public ", " "].each do |scope|
+      scenario "rejects #{scope.inspect} before displaying the consent form" do
+        config_is_set(:handle_auth_errors, :redirect)
+        visit "#{authorization_endpoint_url(client: @client)}&scope=#{CGI.escape(scope)}"
+
+        url_should_have_param "error", "invalid_scope"
+        access_grant_should_not_exist
+      end
+    end
+
     scenario "resource owner authorizes the client with required scopes" do
       visit authorization_endpoint_url(client: @client, scope: "public write")
       click_on "Authorize"
