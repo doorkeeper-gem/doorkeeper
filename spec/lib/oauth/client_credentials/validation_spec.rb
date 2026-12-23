@@ -8,7 +8,7 @@ RSpec.describe Doorkeeper::OAuth::ClientCredentials::Validator do
   let(:server)      { double :server, scopes: nil }
   let(:application) { double scopes: nil, confidential?: true }
   let(:client)      { double application: application }
-  let(:request)     { double :request, client: client, scopes: nil }
+  let(:request)     { double :request, client: client, scopes: nil, original_scopes: nil }
 
   it "is valid with valid request" do
     expect(validator).to be_valid
@@ -105,6 +105,17 @@ RSpec.describe Doorkeeper::OAuth::ClientCredentials::Validator do
   end
 
   context "with scopes" do
+    ['read"write', "read\\write", "café"].each do |scope|
+      it "rejects #{scope.inspect} even if the scope is configured" do
+        scopes = Doorkeeper::OAuth::Scopes.from_string(scope)
+        allow(server).to receive(:scopes).and_return(scopes)
+        allow(request).to receive_messages(original_scopes: scope, scopes: scopes)
+
+        expect(validator).not_to be_valid
+        expect(validator.error).to eq(Doorkeeper::Errors::InvalidScope)
+      end
+    end
+
     it "is invalid when scopes are not included in the server" do
       server_scopes = Doorkeeper::OAuth::Scopes.from_string "email"
       allow(server).to receive(:scopes).and_return(server_scopes)
