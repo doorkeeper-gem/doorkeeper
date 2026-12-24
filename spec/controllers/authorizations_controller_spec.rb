@@ -1863,6 +1863,7 @@ RSpec.describe Doorkeeper::AuthorizationsController, type: :controller do
           response_type: "blabla",
           redirect_uri: client.redirect_uri,
           response_mode: "form_post",
+          state: "return-this",
         }
       end
 
@@ -1870,8 +1871,9 @@ RSpec.describe Doorkeeper::AuthorizationsController, type: :controller do
         expect(response).to have_http_status(:bad_request)
       end
 
-      it "includes error in body" do
+      it "includes the error and the authorization request state in the body" do
         expect(response_json_body["error"]).to eq("unsupported_grant_type")
+        expect(response_json_body["state"]).to eq("return-this")
       end
     end
   end

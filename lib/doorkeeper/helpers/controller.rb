@@ -75,18 +75,22 @@ module Doorkeeper
         @config_methods ||= Doorkeeper.config.access_token_methods
       end
 
+      def error_response_state
+        params[:state]
+      end
+
       def get_error_response_from_exception(exception)
         if exception.respond_to?(:response)
           exception.response
         elsif exception.type == :invalid_request
           OAuth::InvalidRequestResponse.new(
             name: exception.type,
-            state: params[:state],
+            state: error_response_state,
             missing_param: exception.try(:missing_param),
             reason: exception.try(:reason),
           )
         else
-          OAuth::ErrorResponse.new(name: exception.type, state: params[:state])
+          OAuth::ErrorResponse.new(name: exception.type, state: error_response_state)
         end
       end
 
