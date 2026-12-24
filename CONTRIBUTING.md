@@ -7,6 +7,18 @@ Fork, then clone the repo:
 
     git clone git@github.com:your-username/doorkeeper.git
 
+### AI coding assistants
+
+Edit shared instructions in [AGENTS.md](AGENTS.md) and skills in
+[`.agents/skills/`](.agents/skills/). Codex reads this directory directly.
+Claude Code, Kiro and GitHub Copilot have relative symlinks to it under
+`.claude/skills`, `.kiro/skills` and `.github/skills`. Use a checkout with
+symlinks enabled so these paths resolve.
+
+Each skill needs a `SKILL.md` with a YAML `name` matching its directory and
+a `description` explaining when to use it. After adding a skill, check that
+`copilot skill list` shows it once under project skills.
+
 ### Docker Setup
 
 Build the container image with: `docker build --pull -t doorkeeper:test .`

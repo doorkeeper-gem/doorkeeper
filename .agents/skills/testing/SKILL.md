@@ -64,12 +64,12 @@ Reuse helpers from `spec/support/helpers/`:
 - `model_helper.rb` — `client_exists`, `create_resource_owner`, token/grant existence checks
 - `request_spec_helper.rb` — `json_response`, `should_have_status`, `url_should_have_param`, `basic_auth_header_for_client`
 - `url_helper.rb` — `token_endpoint_url`, `authorization_endpoint_url`, `refresh_token_endpoint_url`
-- `config_helper.rb` — `config_is_set` (temporarily override config in a block)
+- `config_helper.rb` — `config_is_set` (sets a value or stores the supplied block as a callback)
 - `authorization_request_helper.rb` — `resource_owner_is_authenticated`, `default_scopes_exist`
 
 ### Configuration Changes in Tests
 
-Use `config_is_set` or the Doorkeeper.configure block (resets after each test):
+The suite configures Doorkeeper before each example. Use `config_is_set` for individual settings:
 
 ```ruby
 before do
@@ -79,93 +79,14 @@ end
 
 ## Test Patterns
 
-### Request/Flow Specs (most important)
+### Request and flow specs
 
-```ruby
-RSpec.describe "Authorization Code Flow" do
-  let(:application) { FactoryBot.create(:application) }
-  let(:resource_owner) { User.create!(name: "owner", password: "password") }
+- For browser interactions, follow the Capybara `feature` and `scenario` examples in `spec/requests/flows/authorization_code_spec.rb`.
+- For HTTP requests, follow `spec/requests/endpoints/token_spec.rb`. Reuse `token_endpoint_params` for authorization code exchanges.
 
-  before do
-    default_scopes_exist :public
-    resource_owner_is_authenticated resource_owner
-  end
+### OAuth unit specs
 
-  it "issues an access token" do
-    visit authorization_endpoint_url(client: application)
-    click_on "Authorize"
-
-    code = current_params["code"]
-    post token_endpoint_url, params: {
-      grant_type: "authorization_code",
-      code: code,
-      redirect_uri: application.redirect_uri,
-      client_id: application.uid,
-      client_secret: application.secret,
-    }
-
-    expect(response).to have_http_status(:ok)
-    expect(json_response["access_token"]).to be_present
-  end
-end
-```
-
-### OAuth Unit Specs
-
-```ruby
-RSpec.describe Doorkeeper::OAuth::AuthorizationCodeRequest do
-  subject(:request) do
-    described_class.new(server, grant, client, params)
-  end
-
-  let(:server) do
-    double :server,
-           access_token_expires_in: 2.days,
-           refresh_token_enabled?: false,
-           custom_access_token_expires_in: lambda { |context|
-             context.grant_type == Doorkeeper::OAuth::AUTHORIZATION_CODE ? 1234 : nil
-           }
-  end
-
-  let(:resource_owner) { FactoryBot.create :resource_owner }
-  let(:grant) do
-    FactoryBot.create :access_grant,
-                      resource_owner_id: resource_owner.id,
-                      resource_owner_type: resource_owner.class.name
-  end
-  let(:client) { grant.application }
-  let(:redirect_uri) { client.redirect_uri }
-  let(:params) { { redirect_uri: redirect_uri } }
-
-  before do
-    allow(server).to receive(:option_defined?).with(:custom_access_token_expires_in).and_return(true)
-  end
-
-  describe "#authorize" do
-    it "issues a new token for the client" do
-      expect { request.authorize }.to change { client.reload.access_tokens.count }.by(1)
-    end
-
-    it "revokes the grant" do
-      expect { request.authorize }.to(change { grant.reload.accessible? })
-    end
-  end
-
-  describe "#validate" do
-    it "requires the grant to be accessible" do
-      grant.revoke
-      request.validate
-      expect(request.error).to eq(Doorkeeper::Errors::InvalidGrant)
-    end
-
-    it "requires the client" do
-      request = described_class.new(server, grant, nil, params)
-      request.validate
-      expect(request.error).to eq(Doorkeeper::Errors::InvalidClient)
-    end
-  end
-end
-```
+Follow `spec/lib/oauth/authorization_code_request_spec.rb` for the server double, grant and client setup. Check both the response and persistence effects such as token issuance and grant revocation.
 
 ## What to Test
 

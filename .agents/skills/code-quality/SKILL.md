@@ -16,7 +16,8 @@ When implementing features or refactoring code in Doorkeeper, use this skill to 
 | Model behavior (token/grant/application mixins) | `lib/doorkeeper/models/` |
 | Model concerns (reusable cross-model behavior) | `lib/doorkeeper/models/concerns/` |
 | ORM-specific code (ActiveRecord queries, validations) | `lib/doorkeeper/orm/active_record/` |
-| Client authentication methods | `lib/doorkeeper/client_authentication/` |
+| Client authentication strategies | `lib/doorkeeper/oauth/client_authentication/` |
+| Client authentication registry and credentials | `lib/doorkeeper/client_authentication/` |
 | Configuration options and validation | `lib/doorkeeper/config.rb`, `lib/doorkeeper/config/` |
 | Rails integration (routes, helpers, engine) | `lib/doorkeeper/rails/`, `lib/doorkeeper/engine.rb` |
 | Grape integration | `lib/doorkeeper/grape/` |
@@ -61,24 +62,11 @@ Doorkeeper::GrantFlow.register(
 
 ## Client Authentication Method Pattern
 
-```ruby
-module Doorkeeper
-  module ClientAuthentication
-    class MyMethod < Method
-      def self.matches_request?(request)
-        # return true if this method's credentials are present
-      end
+Implement `matches_request?(request)` and `authenticate(request)` on the strategy object.
+See `lib/doorkeeper/oauth/client_authentication/client_secret_post.rb` for a shared-secret strategy.
+The registry wraps strategies in `Doorkeeper::ClientAuthentication::Method` automatically.
 
-      def self.authenticate(request)
-        Credentials.new(uid, secret)
-      end
-    end
-  end
-end
-
-# Registration:
-Doorkeeper::ClientAuthentication.register(:my_method, MyMethod)
-```
+Follow `spec/requests/flows/custom_client_authentication_spec.rb` for registration, enabling a method, and testing conflicting credentials.
 
 ## Validation DSL
 
