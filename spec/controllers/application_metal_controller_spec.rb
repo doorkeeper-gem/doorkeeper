@@ -48,6 +48,21 @@ RSpec.describe Doorkeeper::ApplicationMetalController, type: :controller do
     end
   end
 
+  describe "a host controller building an error response" do
+    controller(described_class) do
+      def index
+        error = get_error_response_from_exception(Doorkeeper::Errors::MissingRequiredParameter.new(:code))
+        render json: error.body, status: error.status
+      end
+    end
+
+    it "keeps the request state by default" do
+      get :index, params: { state: "return-this" }
+
+      expect(json_response).to include("error" => "invalid_request", "state" => "return-this")
+    end
+  end
+
   # An application that opts into `handle_auth_errors :raise` rescues the error
   # itself. Doorkeeper already built a response for it, carrying the headers and
   # the translated description the RFC 6750 §3 challenge needs, so

@@ -49,6 +49,11 @@ module Doorkeeper
 
     private
 
+    # RFC 6749 §§3.2 and 11.2.2: state belongs to the authorization endpoint.
+    def error_response_state
+      nil
+    end
+
     def validate_presence_of_client
       return if Doorkeeper.config.skip_client_authentication_for_password_grant && !token&.application_id?
       return if server.client

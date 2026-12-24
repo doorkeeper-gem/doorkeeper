@@ -54,6 +54,21 @@ RSpec.describe "Token endpoint" do
     expect(json_response).not_to include("expires_in")
   end
 
+  # RFC 6749 §§3.2 and 11.2.2: state belongs to the authorization endpoint.
+  [
+    [{}, "invalid_request"],
+    [{ grant_type: "authorization_code" }, "invalid_request"],
+    [{ grant_type: "unknown" }, "unsupported_grant_type"],
+  ].each do |params, error|
+    it "ignores state when #{params.inspect} raises #{error}" do
+      post token_endpoint_url, params: params.merge(state: "return-this")
+
+      expect(response).to have_http_status(:bad_request)
+      expect(json_response["error"]).to eq(error)
+      expect(json_response).not_to have_key("state")
+    end
+  end
+
   it "returns unsupported_grant_type for invalid grant_type param" do
     post token_endpoint_url, params: token_endpoint_params(code: @authorization.token, client: @client, grant_type: "nothing")
 
