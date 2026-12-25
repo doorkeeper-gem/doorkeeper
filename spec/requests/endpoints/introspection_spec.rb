@@ -188,4 +188,61 @@ RSpec.describe "Introspection endpoint" do
     )
     expect(json_response).not_to include("active")
   end
+
+  it "returns a matching Basic challenge for failed HTTP Basic authentication (RFC 7662 §2.3, RFC 6749 §5.2)" do
+    config_is_set(:realm, 'Example "A\B"')
+    bad_client = double(uid: client.uid, secret: "wrong")
+
+    post introspection_endpoint_url,
+         params: { token: access_token.token },
+         headers: { "HTTP_AUTHORIZATION" => basic_auth_header_for_client(bad_client) }
+
+    expect(response).to have_http_status(:unauthorized)
+    expect(json_response).to include("error" => "invalid_client")
+    expect(response.headers["WWW-Authenticate"]).to eq('Basic realm="Example \"A\\\\B\""')
+  end
+
+  it "does not return a Basic challenge when form credentials (client_secret_post) fail" do
+    post introspection_endpoint_url,
+         params: {
+           client_id: client.uid,
+           client_secret: "wrong",
+           token: access_token.token,
+         }
+
+    expect(response).to have_http_status(:unauthorized)
+    expect(json_response).to include("error" => "invalid_client")
+    expect(response.headers["WWW-Authenticate"]).not_to start_with("Basic ")
+  end
+
+  it "preserves the Bearer challenge when bearer token authentication fails" do
+    revoked_token = FactoryBot.create(:access_token, application: client, revoked_at: 1.day.ago)
+
+    post introspection_endpoint_url,
+         params: { token: access_token.token },
+         headers: { "HTTP_AUTHORIZATION" => "Bearer #{revoked_token.token}" }
+
+    expect(response).to have_http_status(:unauthorized)
+    expect(json_response).to include("error" => "invalid_token")
+    expect(response.headers["WWW-Authenticate"]).to start_with('Bearer realm="Doorkeeper", error="invalid_token"')
+  end
+
+  it "preserves the Bearer challenge for an invalid token even when Basic credentials are present" do
+    Doorkeeper.configure do
+      orm DOORKEEPER_ORM
+      client_authentication :client_secret_post
+      access_token_methods :from_basic_authorization
+    end
+
+    revoked_token = FactoryBot.create(:access_token, application: client, revoked_at: 1.day.ago)
+    header = ActionController::HttpAuthentication::Basic.encode_credentials(revoked_token.token, "")
+
+    post introspection_endpoint_url,
+         params: { token: access_token.token },
+         headers: { "HTTP_AUTHORIZATION" => header }
+
+    expect(response).to have_http_status(:unauthorized)
+    expect(json_response).to include("error" => "invalid_token")
+    expect(response.headers["WWW-Authenticate"]).to start_with('Bearer realm="Doorkeeper", error="invalid_token"')
+  end
 end

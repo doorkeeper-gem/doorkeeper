@@ -43,6 +43,8 @@ module Doorkeeper
       else
         error = introspection.error_response
         headers.merge!(error.headers)
+        set_basic_challenge if basic_authentication_failed?(error)
+
         render json: error.body, status: error.status
       end
     end
@@ -65,14 +67,15 @@ module Doorkeeper
       ::ActionController::HttpAuthentication::Basic.has_basic_credentials?(request)
     end
 
-    def basic_authentication_failed?
-      authorize_response.is_a?(OAuth::ErrorResponse) &&
-        authorize_response.name == :invalid_client &&
+    def basic_authentication_failed?(error_response = authorize_response)
+      error_response.is_a?(OAuth::ErrorResponse) &&
+        error_response.name == :invalid_client &&
         basic_credentials?
     end
 
     # RFC 6749 §5.2 requires a matching challenge for failed HTTP Basic
-    # authentication, including on revocation (RFC 7009 §2.2.1).
+    # authentication, including on revocation (RFC 7009 §2.2.1) and
+    # introspection (RFC 7662 §2.3).
     def set_basic_challenge
       realm = Doorkeeper.config.realm.to_s.gsub(/["\\]/) { |char| "\\#{char}" }
       headers["WWW-Authenticate"] = %(Basic realm="#{realm}")
