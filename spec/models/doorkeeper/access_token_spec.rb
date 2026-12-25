@@ -1298,6 +1298,16 @@ RSpec.describe Doorkeeper::AccessToken do
         expect(described_class.find_matching_token(relation, application, nil, scopes)).to eq(first_nil)
       end
 
+      it "raises when only one of two matching tokens has created_at" do
+        matched = create_token(created_at: 1.day.ago)
+        matching_nil = double("Token", scopes: scopes, created_at: nil)
+        allow(described_class).to receive(:find_access_token_in_batches).and_yield([matched, matching_nil])
+
+        expect do
+          described_class.find_matching_token(relation, application, nil, scopes)
+        end.to raise_error(ArgumentError, "comparison of NilClass with #{matched.created_at.class} failed")
+      end
+
       it "returns nil when scopes is nil and no tokens exist" do
         expect(described_class.find_matching_token(relation, application, nil, nil)).to be_nil
       end
@@ -1358,6 +1368,40 @@ RSpec.describe Doorkeeper::AccessToken do
           expect(model.find_matching_token(relation, application, nil, requested)).to have_attributes(id: token.id)
         end
       end
+    end
+  end
+
+  # `find_matching_token` reaches the stock `scopes_match?` only for nil
+  # scopes, so these examples call the public method directly.
+  describe ".scopes_match?" do
+    let(:app_scopes) { Doorkeeper::OAuth::Scopes.from_string("public write") }
+
+    def scopes(string)
+      Doorkeeper::OAuth::Scopes.from_string(string)
+    end
+
+    it "matches when neither the token nor the request has scopes" do
+      expect(described_class.scopes_match?(scopes(""), scopes(""), app_scopes)).to be(true)
+    end
+
+    it "matches the same scopes in any order when the application defines them" do
+      expect(described_class.scopes_match?(scopes("public write"), scopes("write public"), app_scopes)).to be(true)
+    end
+
+    it "does not match when the token scopes differ from the requested ones" do
+      expect(described_class.scopes_match?(scopes("public"), scopes("public write"), app_scopes)).to be(false)
+    end
+
+    it "does not match scopes the application does not define" do
+      expect(described_class.scopes_match?(scopes("public admin"), scopes("public admin"), app_scopes)).to be(false)
+    end
+
+    it "checks the server scopes when the application defines none" do
+      default_scopes_exist :public
+      optional_scopes_exist :write
+
+      expect(described_class.scopes_match?(scopes("public write"), scopes("public write"), nil)).to be(true)
+      expect(described_class.scopes_match?(scopes("public admin"), scopes("public admin"), nil)).to be(false)
     end
   end
 
