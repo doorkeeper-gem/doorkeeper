@@ -76,7 +76,7 @@ module Doorkeeper
         end
 
         def from_bearer_authorization(request)
-          pattern = /^Bearer /i
+          pattern = /^Bearer +/i
           header = request.authorization
           token_from_header(header, pattern) if match?(header, pattern)
         end
