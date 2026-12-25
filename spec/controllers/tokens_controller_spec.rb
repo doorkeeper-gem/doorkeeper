@@ -778,6 +778,7 @@ RSpec.describe Doorkeeper::TokensController, type: :controller do
 
         expect(response).not_to be_successful
         response_status_should_be 401
+        expect(response.headers["WWW-Authenticate"]).to eq('Basic realm="Doorkeeper"')
 
         expect(json_response).to match(
           "error" => "invalid_client",

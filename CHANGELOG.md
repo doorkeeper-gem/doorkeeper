@@ -8,6 +8,7 @@ User-visible changes worth mentioning.
 ## main
 
 - [#PR ID] Description of the change.
+- [#2041] `/oauth/introspect` now sends a Basic challenge in `WWW-Authenticate` when HTTP Basic client authentication fails with `invalid_client` (RFC 7662 §2.3, RFC 6749 §5.2).
 - [#2038] `/oauth/token` now ignores the `state` request parameter when building error responses. Authorization responses still return the client's `state` (RFC 6749 §§3.2 and 11.2.2).
 - [#2036] Requests for an authorization code or for a new access token using a refresh token now return `invalid_scope` for malformed `scope` strings, including leading, trailing, or repeated spaces. An empty `scope` is still treated as omitted (RFC 6749 §3.3).
 - [#2026] Fix: `matching_token_for` (used by `find_or_create_for` with `reuse_access_token`, conditional `matching_token?` checks on authorization, and client credentials token reuse/revocation) no longer retains every matching token across `token_lookup_batch_size` batches—only the newest one—and validates requested scopes once instead of once per candidate; with invalid requested scopes it returns `nil` without loading any token. It also accepts scopes given as a String, as documented, instead of raising `NoMethodError` (#1699, #1714). The optional filter block and an overridden `scopes_match?` are not called for candidates that are not newer than the current match.
