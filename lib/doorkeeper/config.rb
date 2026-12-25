@@ -61,7 +61,7 @@ module Doorkeeper
       # @param { Hash } with grant_types as keys.
       # Default set to {} i.e. no limitation on scopes usage
       def scopes_by_grant_type(hash = {})
-        @config.instance_variable_set(:@scopes_by_grant_type, hash)
+        @config.instance_variable_set(:@scopes_by_grant_type, hash.symbolize_keys)
       end
 
       # Change the way client credentials are retrieved from the request object.

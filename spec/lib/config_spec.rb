@@ -318,6 +318,15 @@ RSpec.describe Doorkeeper::Config do
 
       expect(config.scopes_by_grant_type).to eq(hash)
     end
+
+    it "accepts grant types given as strings" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        scopes_by_grant_type "password" => [:write]
+      end
+
+      expect(config.scopes_by_grant_type).to eq(password: [:write])
+    end
   end
 
   describe "use_refresh_token" do
