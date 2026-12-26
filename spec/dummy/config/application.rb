@@ -17,6 +17,10 @@ end
 
 Bundler.require(*Rails.groups)
 
+# Load Grape before the app boots, like a host app would. Grape >= 4.2.5
+# registers an after_routes_loaded hook that crashes if required afterwards.
+require "grape"
+
 require "yaml"
 
 orm = if DOORKEEPER_ORM =~ /mongoid/
