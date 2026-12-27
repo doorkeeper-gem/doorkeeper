@@ -54,6 +54,26 @@ RSpec.describe Doorkeeper::OAuth::ClientIdMetadataDocument do
     expect(described_class.application(client_id)).to have_attributes(name: "concurrent")
   end
 
+  if DOORKEEPER_ORM == :active_record
+    it "returns the row a concurrent first request committed during the fetch, with the query cache on" do
+      insert = <<~SQL.squish
+        INSERT INTO oauth_applications
+          (name, uid, redirect_uri, scopes, confidential, client_id_metadata_materialized_at, created_at, updated_at)
+        VALUES ('concurrent', ?, ?, 'public', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      SQL
+      stub_request(:get, client_id).to_return do
+        # Written past Active Record, as another connection's write is: it leaves this one's query cache alone.
+        Doorkeeper::Application.connection.raw_connection.execute(insert, [client_id, redirect_uri])
+        { status: 200,
+          body: { client_id: client_id, redirect_uris: [redirect_uri], token_endpoint_auth_method: "none" }.to_json, }
+      end
+
+      Doorkeeper::Application.cache do
+        expect(described_class.application(client_id)).to have_attributes(name: "concurrent")
+      end
+    end
+  end
+
   it "refuses a known client whose update fails rather than returning it unsaved" do
     insert_row(client_id, at: 1.day.ago)
     row = Doorkeeper::Application.find_by(uid: client_id)

@@ -282,11 +282,12 @@ module Doorkeeper
         nil
       end
 
-      # A concurrent first request may have written the row in the meantime, on the primary.
+      # A concurrent first request may have written the row in the meantime, on the primary. The query
+      # cache may still hold this request's earlier lookup, which found none, so the read goes past it.
       def self.concurrent_row(model, application)
         return if application.persisted?
 
-        row = model.with_primary_role { model.by_uid(application.uid) }
+        row = model.with_primary_role { model.uncached { model.by_uid(application.uid) } }
         row if materialized?(row) && !other_client?(row, application.uid)
       end
 
