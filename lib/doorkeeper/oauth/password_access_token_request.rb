@@ -79,7 +79,8 @@ module Doorkeeper
       end
 
       def validate_client_supports_grant_flow
-        Doorkeeper.config.allow_grant_flow_for_client?(grant_type, client&.application)
+        application = client.is_a?(Doorkeeper.config.application_model) ? client : client&.application
+        Doorkeeper.config.allow_grant_flow_for_client?(grant_type, application)
       end
 
       # RFC 8707: validate resource indicators against server policy.
