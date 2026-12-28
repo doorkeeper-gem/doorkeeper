@@ -36,6 +36,32 @@ RSpec.describe Doorkeeper::OAuth::PasswordAccessTokenRequest do
     expect(application.reload.access_tokens.max_by(&:created_at).expires_in).to eq(1234)
   end
 
+  context "when the client is an application record rather than an OAuth::Client" do
+    let(:application) { FactoryBot.create(:application) }
+    let(:client) { application }
+
+    it "issues a new token for the application" do
+      expect do
+        request.authorize
+      end.to change { application.reload.access_tokens.count }.by(1)
+    end
+
+    it "passes the application to allow_grant_flow_for_client" do
+      received = nil
+      config_is_set(
+        :allow_grant_flow_for_client,
+        lambda { |_grant_flow, app|
+          received = app
+          false
+        },
+      )
+
+      request.validate
+      expect(received).to eq(application)
+      expect(request.error).to eq(Doorkeeper::Errors::UnauthorizedClient)
+    end
+  end
+
   it "doesn't issue a new token without client authentication" do
     request = described_class.new(server, nil, nil, owner)
     expect do
