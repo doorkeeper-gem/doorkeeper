@@ -175,14 +175,20 @@ RSpec.describe "Revoke Token Flow" do
         expect(other_grant_token.reload).not_to be_revoked
       end
 
+      # Revoking a token that has not been used yet also revokes the refresh
+      # token it was exchanged for, whether families are tracked or not, so
+      # the last token of the chain cannot show what is left alone. The two
+      # examples below present the second token: nothing but the family
+      # links it to the third.
       it "revokes only the record of a presented access token" do
         tokens = chain
-        revoked_before = tokens.first(2).map { |token| token.reload.revoked_at }
+        others = tokens.values_at(0, 2)
+        revoked_before = others.map { |token| token.reload.revoked_at }
 
-        post revocation_token_endpoint_url, params: { token: tokens.last.token }, headers: headers
+        post revocation_token_endpoint_url, params: { token: tokens.second.token }, headers: headers
 
-        expect(tokens.last.reload).to be_revoked
-        expect(tokens.first(2).map { |token| token.reload.revoked_at }).to eq(revoked_before)
+        expect(tokens.second.reload).to be_revoked
+        expect(others.map { |token| token.reload.revoked_at }).to eq(revoked_before)
       end
 
       context "without the refresh_token_family_id column" do
@@ -192,16 +198,17 @@ RSpec.describe "Revoke Token Flow" do
 
         it "revokes only the record of the presented refresh token" do
           tokens = chain
-          revoked_before = tokens.first(2).map { |token| token.reload.revoked_at }
+          others = tokens.values_at(0, 2)
+          revoked_before = others.map { |token| token.reload.revoked_at }
 
           post revocation_token_endpoint_url,
-               params: { token: tokens.last.refresh_token, token_type_hint: "refresh_token" },
+               params: { token: tokens.second.refresh_token, token_type_hint: "refresh_token" },
                headers: headers
 
-          expect(tokens.last.reload).to be_revoked
-          expect(tokens.first(2).map { |token| token.reload.revoked_at }).to eq(revoked_before)
+          expect(tokens.second.reload).to be_revoked
+          expect(others.map { |token| token.reload.revoked_at }).to eq(revoked_before)
 
-          access_protected_resource_with(tokens.second.token)
+          access_protected_resource_with(tokens.last.token)
           expect(response).to be_successful
         end
       end
