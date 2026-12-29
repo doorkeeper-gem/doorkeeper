@@ -128,7 +128,7 @@ RSpec.describe "Revoke Token Flow" do
       it "revokes every token of the chain when an earlier refresh token is revoked" do
         tokens = chain
 
-        post revocation_token_endpoint_url, params: { token: tokens.first.refresh_token }, headers: headers
+        post revocation_token_endpoint_url, params: { token: tokens.second.refresh_token }, headers: headers
 
         expect(tokens.map(&:reload)).to all(be_revoked)
         expect(other_grant_token.reload).not_to be_revoked
