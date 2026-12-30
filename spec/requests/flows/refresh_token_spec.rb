@@ -325,9 +325,21 @@ RSpec.describe "Refresh Token Flow" do
         )
       end
 
-      it "returns an error without credentials" do
-        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(refresh_token: token_for_private_client.refresh_token)
+      it "returns invalid_client when a confidential client omits authentication" do
+        params = refresh_token_endpoint_params(refresh_token: token_for_private_client.refresh_token)
 
+        expect do
+          post refresh_token_endpoint_url, params: params
+        end.not_to change(Doorkeeper::AccessToken, :count)
+
+        expect(response).to have_http_status(:unauthorized)
+        expect(json_response).to include("error" => "invalid_client")
+      end
+
+      it "still returns invalid_grant when a public client omits its client_id" do
+        post refresh_token_endpoint_url, params: refresh_token_endpoint_params(refresh_token: token_for_public_client.refresh_token)
+
+        expect(response).to have_http_status(:bad_request)
         expect(json_response).to include("error" => "invalid_grant")
       end
 
