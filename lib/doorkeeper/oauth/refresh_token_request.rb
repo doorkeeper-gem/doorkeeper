@@ -246,9 +246,11 @@ module Doorkeeper
       end
 
       def validate_client
-        return true if credentials.blank?
+        return client.present? if credentials.present?
 
-        client.present?
+        # RFC 6749 §§6 and 5.2: missing authentication for a confidential
+        # client is invalid_client, before the grant ownership check.
+        !refresh_token.application&.confidential?
       end
 
       # @see https://datatracker.ietf.org/doc/html/rfc6749#section-1.5
