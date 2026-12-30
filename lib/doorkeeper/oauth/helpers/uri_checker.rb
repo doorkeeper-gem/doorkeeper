@@ -56,7 +56,7 @@ module Doorkeeper
         def self.urls_match?(url, client_url)
           url.scheme == client_url.scheme &&
             url.userinfo == client_url.userinfo &&
-            url.host&.downcase == client_url.host&.downcase &&
+            url.host == client_url.host &&
             url.path == client_url.path &&
             url.query == client_url.query &&
             url.fragment == client_url.fragment

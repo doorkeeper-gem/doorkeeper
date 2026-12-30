@@ -8,7 +8,7 @@ User-visible changes worth mentioning.
 ## main
 
 - [#PR ID] Description of the change.
-- [#2045](https://github.com/doorkeeper-gem/doorkeeper/pull/2045) Fix: a loopback redirect URI whose host is not lowercase (`http://LOCALHOST:8080/callback`) is now recognized as loopback, so its port may vary at authorization time and `allow_http_loopback_redirect_uris` accepts it. Host names are case-insensitive, but `URI.parse` does not normalize the host's case.
+- [#2045](https://github.com/doorkeeper-gem/doorkeeper/pull/2045) Fix: a loopback redirect URI whose host is not lowercase (`http://LOCALHOST:8080/callback`) is now recognized as loopback, so its port may vary at authorization time (the host must still match the registered URI exactly) and `allow_http_loopback_redirect_uris` accepts it. Host names are case-insensitive, but `URI.parse` does not normalize the host's case.
 - [#2042] Fix: with client ID metadata documents, the request that loses the race to store a client seen for the first time is no longer refused with `invalid_client`. It looked for the row the other request stored through the query cache, which still held its own earlier lookup that found none.
 - [#2043] Fix `NoMethodError` in the password grant when the request is built with an application record instead of a `Doorkeeper::OAuth::Client`.
 
