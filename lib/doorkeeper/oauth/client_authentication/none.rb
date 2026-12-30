@@ -33,12 +33,22 @@ module Doorkeeper
         def self.matches_request?(request)
           params = request.request_parameters.with_indifferent_access
 
+          params[:client_id].present? && unauthenticated?(request, params)
+        end
+
+        def self.missing_client_id?(request)
+          params = request.request_parameters.with_indifferent_access
+
+          params[:client_id].blank? && unauthenticated?(request, params)
+        end
+
+        def self.unauthenticated?(request, params)
           request.post? &&
             !client_authentication_header?(request) &&
-            params[:client_id].present? &&
             params[:client_secret].blank? &&
             params[:client_assertion].blank?
         end
+        private_class_method :unauthenticated?
 
         # A blank Authorization header carries no client authentication; a
         # bearer token authorizes the endpoint rather than the client. Every

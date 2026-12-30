@@ -13,6 +13,7 @@ User-visible changes worth mentioning.
 - [#2042] Fix: with client ID metadata documents, the request that loses the race to store a client seen for the first time is no longer refused with `invalid_client`. It looked for the row the other request stored through the query cache, which still held its own earlier lookup that found none.
 - [#2043] Fix `NoMethodError` in the password grant when the request is built with an application record instead of a `Doorkeeper::OAuth::Client`.
 - [#2046] `/oauth/token` now returns `401 invalid_client` instead of `400 invalid_grant` when a request presents a valid refresh token issued to a confidential client without providing client authentication (RFC 6749 §§5.2 and 6).
+- [#2047] With the `none` client authentication method enabled, `/oauth/token` now returns `400 invalid_request` instead of `401 invalid_client` when a public client exchanges an authorization code without authenticating or supplying `client_id` (RFC 6749 §§4.1.3 and 5.2).
 
 ## 6.0.0
 
