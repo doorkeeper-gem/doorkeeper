@@ -15,6 +15,7 @@ module Doorkeeper
     include Models::ResourceOwnerable
     include Models::ExpirationTimeSqlMath
     include Models::Concerns::WriteToPrimary
+    include Models::DPoP
 
     module ClassMethods
       # Returns an instance of the Doorkeeper::AccessToken with
@@ -519,7 +520,7 @@ module Doorkeeper
       #
       # @return [Doorkeeper::AccessToken] existing record or a new one
       #
-      def find_or_create_for(application:, resource_owner:, scopes:, **token_attributes)
+      def find_or_create_for(application:, resource_owner:, scopes:, **token_attributes) # rubocop:disable Metrics/CyclomaticComplexity
         scopes = Doorkeeper::OAuth::Scopes.from_string(scopes) if scopes.is_a?(String)
 
         if Doorkeeper.config.reuse_access_token
@@ -548,6 +549,7 @@ module Doorkeeper
               refresh_token_usable?(token) &&
               refresh_token_scopes_match?(token, scopes) &&
               resource_indicators_match?(token, requested_resource) &&
+              dpop_bindings_match?(token, token_attributes[:dpop_jkt]) &&
               Doorkeeper::OAuth::Authorization::Token.within_public_client_expires_in?(
                 Doorkeeper.config, application, token,
               )
@@ -667,12 +669,14 @@ module Doorkeeper
       end
     end
 
-    # Access Token type: Bearer.
+    # Access Token type: Bearer or DPoP
+    #
     # @see https://datatracker.ietf.org/doc/html/rfc6750
     #   The OAuth 2.0 Authorization Framework: Bearer Token Usage
-    #
+    # @see https://datatracker.ietf.org/doc/html/rfc9449
+    #   OAuth 2.0 Demonstrating Proof of Possession (DPoP)
     def token_type
-      "Bearer"
+      uses_dpop? ? "DPoP" : "Bearer"
     end
 
     def use_refresh_token?
