@@ -56,7 +56,7 @@ module Doorkeeper
         def self.urls_match?(url, client_url)
           url.scheme == client_url.scheme &&
             url.userinfo == client_url.userinfo &&
-            url.host == client_url.host &&
+            url.host&.downcase == client_url.host&.downcase &&
             url.path == client_url.path &&
             url.query == client_url.query &&
             url.fragment == client_url.fragment
@@ -66,7 +66,12 @@ module Doorkeeper
         # like the loopback IP literals, and native clients such as Claude Code
         # register it, so its port may vary too.
         def self.loopback_uri?(uri)
-          uri.host == "localhost" || IPAddr.new(uri.host).loopback?
+          # Host names are case-insensitive (RFC 3986 Section 3.2.2), and
+          # URI.parse does not normalize the host's case, so a client that
+          # registered `http://LOCALHOST/cb` is still on the loopback
+          # interface.
+          host = uri.host&.downcase
+          host == "localhost" || IPAddr.new(host).loopback?
         rescue IPAddr::Error, IPAddr::InvalidAddressError
           false
         end
