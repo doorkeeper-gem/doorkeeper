@@ -93,6 +93,12 @@ RSpec.describe Doorkeeper do
       expect(filter_params).to include(
         a_kind_of(Regexp).and(match("previous_refresh_token")),
       )
+      expect(filter_params).to include(
+        a_kind_of(Regexp).and(match("code_verifier")),
+      )
+      expect(filter_params).to include(
+        a_kind_of(Regexp).and(match("client_assertion")),
+      )
     end
 
     it "includes code parameter when authorization_code flow is enabled" do
@@ -109,6 +115,37 @@ RSpec.describe Doorkeeper do
       expect(filter_params).to include(
         a_kind_of(Regexp).and(match("code")),
       )
+    end
+
+    it "includes code parameter when authorization_code flow is configured as a symbol" do
+      Rails.application.config.filter_parameters.clear
+
+      described_class.configure do
+        orm DOORKEEPER_ORM
+        resource_owner_authenticator { nil }
+        grant_flows %i[authorization_code]
+      end
+      described_class.setup_filter_parameters
+
+      filter_params = Rails.application.config.filter_parameters
+      expect(filter_params).to include(
+        a_kind_of(Regexp).and(match("code")),
+      )
+    end
+
+    it "anchors parameter names so multiline keys are not matched" do
+      Rails.application.config.filter_parameters.clear
+
+      described_class.configure do
+        orm DOORKEEPER_ORM
+        resource_owner_authenticator { nil }
+        grant_flows %w[authorization_code]
+      end
+      described_class.setup_filter_parameters
+
+      filter_params = Rails.application.config.filter_parameters
+      expect(filter_params.any? { |f| f.is_a?(Regexp) && f.match?("foo\ncode") }).to be(false)
+      expect(filter_params.any? { |f| f.is_a?(Regexp) && f.match?("client_assertion\nbar") }).to be(false)
     end
 
     it "does not include code parameter when authorization_code flow is not enabled" do
