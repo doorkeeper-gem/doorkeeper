@@ -177,6 +177,7 @@ RSpec.describe Doorkeeper::RedirectUriValidator do
       "http://127.10.20.30/callback" => true,
       "http://[::1]:8080/callback" => true,
       "http://localhost:8080/callback" => true,
+      "http://LOCALHOST:8080/callback" => true,
       "http://128.0.0.1/callback" => false,
       "http://localhost.example.com/callback" => false,
       "http://[::2]/callback" => false,

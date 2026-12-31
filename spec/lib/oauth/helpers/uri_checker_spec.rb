@@ -197,6 +197,18 @@ describe Doorkeeper::OAuth::Helpers::URIChecker do
         expect(described_class).to be_matches(uri, client_uri)
       end
 
+      it "ignores port for a non-lowercase localhost host" do
+        uri = "http://LOCALHOST:5555/auth/callback"
+        client_uri = "http://LOCALHOST/auth/callback"
+        expect(described_class).to be_matches(uri, client_uri)
+      end
+
+      it "does not ignore host case for localhost" do
+        uri = "http://LocalHost:5555/auth/callback"
+        client_uri = "http://localhost/auth/callback"
+        expect(described_class).not_to be_matches(uri, client_uri)
+      end
+
       it "ignores port when only the request URI specifies one" do
         uri = "http://127.0.0.1:5555/auth/callback"
         client_uri = "http://127.0.0.1/auth/callback"
