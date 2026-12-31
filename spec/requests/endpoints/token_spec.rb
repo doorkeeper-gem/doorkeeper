@@ -31,6 +31,131 @@ RSpec.describe "Token endpoint" do
     expect(json_response).to include("access_token" => Doorkeeper::AccessToken.first.token)
   end
 
+  it "keeps invalid_client when a confidential client omits authentication" do
+    post token_endpoint_url, params: token_endpoint_params(code: @authorization.token, redirect_uri: @client.redirect_uri)
+
+    expect(response).to have_http_status(:unauthorized)
+    expect(json_response["error"]).to eq("invalid_client")
+  end
+
+  it "returns invalid_client when an unauthenticated request supplies an unknown code" do
+    post token_endpoint_url, params: token_endpoint_params(code: "unknown", redirect_uri: @client.redirect_uri)
+
+    expect(response).to have_http_status(:unauthorized)
+    expect(json_response["error"]).to eq("invalid_client")
+  end
+
+  it "returns invalid_client when the code's application no longer exists" do
+    @client.delete # Leave the grant in place without running dependent callbacks.
+
+    post token_endpoint_url, params: token_endpoint_params(code: @authorization.token, redirect_uri: @authorization.redirect_uri)
+
+    expect(response).to have_http_status(:unauthorized)
+    expect(json_response["error"]).to eq("invalid_client")
+  end
+
+  describe "exchanging an authorization code issued to a public client" do
+    let(:params) { token_endpoint_params(code: @authorization.token, redirect_uri: @client.redirect_uri) }
+
+    before { @client.update!(confidential: false) }
+
+    it "reports a missing client_id and leaves the code available for a corrected request" do
+      expect do
+        post token_endpoint_url, params: params
+      end.not_to change(Doorkeeper::AccessToken, :count)
+
+      expect(response).to have_http_status(:bad_request)
+      expect(json_response).to include(
+        "error" => "invalid_request",
+        "error_description" => translated_invalid_request_error_message(:missing_param, :client_id),
+      )
+
+      post token_endpoint_url, params: params.merge(client_id: @client.uid)
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "treats an empty client_id as omitted" do
+      post token_endpoint_url, params: params.merge(client_id: "")
+
+      expect(response).to have_http_status(:bad_request)
+      expect(json_response["error"]).to eq("invalid_request")
+    end
+
+    it "keeps invalid_client when the none authentication method is disabled" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        client_authentication [:client_secret_basic]
+      end
+
+      post token_endpoint_url, params: params
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(json_response["error"]).to eq("invalid_client")
+    end
+
+    [:client_secret, :client_assertion].each do |field|
+      it "keeps invalid_client when the body carries #{field} without a client_id" do
+        post token_endpoint_url, params: params.merge(field => "value")
+
+        expect(response).to have_http_status(:unauthorized)
+        expect(json_response["error"]).to eq("invalid_client")
+      end
+    end
+
+    %i[client_id client_secret client_assertion].each do |field|
+      it "reports a missing client_id when only the query string contains #{field}" do
+        post "#{token_endpoint_url}?#{field}=value", params: params
+
+        expect(response).to have_http_status(:bad_request)
+        expect(json_response).to include(
+          "error" => "invalid_request",
+          "error_description" => translated_invalid_request_error_message(:missing_param, :client_id),
+        )
+      end
+    end
+
+    it "reports a missing client_id with a Bearer token authorizing the endpoint" do
+      post token_endpoint_url, params: params, headers: { "HTTP_AUTHORIZATION" => "Bearer endpoint-token" }
+
+      expect(response).to have_http_status(:bad_request)
+      expect(json_response["error"]).to eq("invalid_request")
+    end
+
+    it "keeps invalid_client for a Bearer header without a token" do
+      post token_endpoint_url, params: params, headers: { "HTTP_AUTHORIZATION" => "Bearer " }
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(json_response["error"]).to eq("invalid_client")
+    end
+
+    it "accepts a client_id supplied by a legacy credential extractor" do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        client_credentials :from_params, ->(request) { [request.get_header("HTTP_X_CLIENT_ID"), nil] }
+      end
+
+      post token_endpoint_url, params: params, headers: { "HTTP_X_CLIENT_ID" => @client.uid }
+
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "keeps invalid_client for an unknown client_id" do
+      post token_endpoint_url, params: params.merge(client_id: "unknown")
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(json_response["error"]).to eq("invalid_client")
+    end
+
+    it "keeps the Basic challenge when HTTP Basic authentication fails" do
+      credentials = ActionController::HttpAuthentication::Basic.encode_credentials(@client.uid, "wrong")
+      post token_endpoint_url, params: params, headers: { "HTTP_AUTHORIZATION" => credentials }
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(json_response["error"]).to eq("invalid_client")
+      expect(response.headers["WWW-Authenticate"]).to start_with("Basic ")
+    end
+  end
+
   it "does not read client credentials from the query string (RFC 6749 §2.3.1)" do
     query = build_query(client_id: @client.uid, client_secret: @client.secret)
 

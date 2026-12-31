@@ -99,6 +99,23 @@ RSpec.describe "Custom client authentication method (README example)" do
     expect(json_response).to include("error" => "invalid_request")
   end
 
+  it "keeps invalid_client when a public client's code is exchanged using disabled partner headers" do
+    Doorkeeper.configure do
+      orm DOORKEEPER_ORM
+      grant_flows %w[authorization_code]
+      client_authentication %i[client_secret_basic client_secret_post none]
+    end
+    client.update!(confidential: false)
+    grant = FactoryBot.create(:access_grant, application: client)
+
+    post token_endpoint_url,
+         params: token_endpoint_params(code: grant.token, redirect_uri: grant.redirect_uri),
+         headers: partner_headers(client.uid, "partner-secret")
+
+    expect(response).to have_http_status(:unauthorized)
+    expect(json_response["error"]).to eq("invalid_client")
+  end
+
   it "advertises the registered method in the server metadata" do
     get "/.well-known/oauth-authorization-server"
 
