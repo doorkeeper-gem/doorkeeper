@@ -7,12 +7,12 @@ User-visible changes worth mentioning.
 
 ## main
 
-- [#2050] Description of the change.
+- [#PR ID] Description of the change.
 - [#2041] `/oauth/introspect` now sends a Basic challenge in `WWW-Authenticate` when HTTP Basic client authentication fails with `invalid_client` (RFC 7662 §2.3, RFC 6749 §5.2).
 - [#2042] Fix: with client ID metadata documents, the request that loses the race to store a client seen for the first time is no longer refused with `invalid_client`. It looked for the row the other request stored through the query cache, which still held its own earlier lookup that found none.
 - [#2043] Fix `NoMethodError` in the password grant when the request is built with an application record instead of a `Doorkeeper::OAuth::Client`.
 - [#2046] `/oauth/token` now returns `401 invalid_client` instead of `400 invalid_grant` when a request presents a valid refresh token issued to a confidential client without providing client authentication (RFC 6749 §§5.2 and 6).
-- [#PR ID] Fix: add `code_verifier` and `client_assertion` to `filter_parameters`, and normalize `grant_flows` so `code` is filtered even when `authorization_code` is configured as a symbol or alias.
+- [#2050] Fix: add `code_verifier` and `client_assertion` to `filter_parameters`, and normalize `grant_flows` so `code` is filtered even when `authorization_code` is configured as a symbol or alias.
 
 ## 6.0.0
 
