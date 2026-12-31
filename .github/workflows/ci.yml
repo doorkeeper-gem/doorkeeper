@@ -25,6 +25,7 @@ jobs:
           - "3.3"
           - "3.4"
           - "4.0"
+          - "4.1"
         gemfile:
           - gemfiles/rails_7_0.gemfile
           - gemfiles/rails_7_1.gemfile
