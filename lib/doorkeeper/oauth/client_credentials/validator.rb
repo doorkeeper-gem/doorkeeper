@@ -23,15 +23,15 @@ module Doorkeeper
         private
 
         def validate_client
-          @client.present?
+          application.present?
         end
 
         def validate_client_supports_grant_flow
-          return if @client.blank?
+          return if application.blank?
 
           Doorkeeper.config.allow_grant_flow_for_client?(
             Doorkeeper::OAuth::CLIENT_CREDENTIALS,
-            @client.application,
+            application,
           )
         end
 
@@ -40,8 +40,8 @@ module Doorkeeper
         end
 
         def validate_scopes
-          application_scopes = if @client.present?
-                                 @client.application.scopes
+          application_scopes = if application.present?
+                                 application.scopes
                                else
                                  ""
                                end
@@ -53,6 +53,12 @@ module Doorkeeper
             app_scopes: application_scopes,
             grant_type: Doorkeeper::OAuth::CLIENT_CREDENTIALS,
           )
+        end
+
+        def application
+          return if @client.blank?
+
+          @client.is_a?(Doorkeeper.config.application_model) ? @client : @client.application
         end
       end
     end

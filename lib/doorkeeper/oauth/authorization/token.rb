@@ -8,7 +8,9 @@ module Doorkeeper
 
         class << self
           def build_context(pre_auth_or_oauth_client, grant_type, scopes, resource_owner)
-            oauth_client = if pre_auth_or_oauth_client.respond_to?(:application)
+            oauth_client = if Doorkeeper.configured? && pre_auth_or_oauth_client.is_a?(Doorkeeper.config.application_model)
+                             pre_auth_or_oauth_client
+                           elsif pre_auth_or_oauth_client.respond_to?(:application)
                              pre_auth_or_oauth_client.application
                            elsif pre_auth_or_oauth_client.respond_to?(:client)
                              pre_auth_or_oauth_client.client

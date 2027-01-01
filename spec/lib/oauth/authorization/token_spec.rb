@@ -29,6 +29,28 @@ RSpec.describe Doorkeeper::OAuth::Authorization::Token do
 
       expect(context.client).to eq(source)
     end
+
+    it "does not unwrap an application record that responds to #client or #application" do
+      application = FactoryBot.create(:application)
+      application.define_singleton_method(:client) { Object.new }
+      application.define_singleton_method(:application) { Object.new }
+
+      context = described_class.build_context(application, "grant_type", "scopes", "owner")
+
+      expect(context.client).to eq(application)
+    end
+
+    it "does not trigger configuration when Doorkeeper is not configured" do
+      application = double
+      source = double(application: application)
+      allow(Doorkeeper).to receive(:configured?).and_return(false)
+      expect(Doorkeeper).not_to receive(:config)
+      expect(Doorkeeper).not_to receive(:configure)
+
+      context = described_class.build_context(source, "grant_type", "scopes", "owner")
+
+      expect(context.client).to eq(application)
+    end
   end
 
   describe ".access_token_expires_in" do
