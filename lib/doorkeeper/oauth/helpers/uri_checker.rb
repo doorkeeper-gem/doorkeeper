@@ -66,7 +66,12 @@ module Doorkeeper
         # like the loopback IP literals, and native clients such as Claude Code
         # register it, so its port may vary too.
         def self.loopback_uri?(uri)
-          uri.host == "localhost" || IPAddr.new(uri.host).loopback?
+          # Host names are case-insensitive (RFC 3986 Section 3.2.2), and
+          # URI.parse does not normalize the host's case, so a client that
+          # registered `http://LOCALHOST/cb` is still on the loopback
+          # interface.
+          host = uri.host&.downcase
+          host == "localhost" || IPAddr.new(host).loopback?
         rescue IPAddr::Error, IPAddr::InvalidAddressError
           false
         end

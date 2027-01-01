@@ -8,10 +8,12 @@ User-visible changes worth mentioning.
 ## main
 
 - [#PR ID] Description of the change.
+- [#2045](https://github.com/doorkeeper-gem/doorkeeper/pull/2045) Fix: a loopback redirect URI whose host is not lowercase (`http://LOCALHOST:8080/callback`) is now recognized as loopback, so its port may vary at authorization time (the host must still match the registered URI exactly) and `allow_http_loopback_redirect_uris` accepts it. Host names are case-insensitive, but `URI.parse` does not normalize the host's case.
 - [#2041] `/oauth/introspect` now sends a Basic challenge in `WWW-Authenticate` when HTTP Basic client authentication fails with `invalid_client` (RFC 7662 §2.3, RFC 6749 §5.2).
 - [#2042] Fix: with client ID metadata documents, the request that loses the race to store a client seen for the first time is no longer refused with `invalid_client`. It looked for the row the other request stored through the query cache, which still held its own earlier lookup that found none.
 - [#2043] Fix `NoMethodError` in the password grant when the request is built with an application record instead of a `Doorkeeper::OAuth::Client`.
 - [#2046] `/oauth/token` now returns `401 invalid_client` instead of `400 invalid_grant` when a request presents a valid refresh token issued to a confidential client without providing client authentication (RFC 6749 §§5.2 and 6).
+- [#2047] With the `none` client authentication method enabled, `/oauth/token` now returns `400 invalid_request` instead of `401 invalid_client` when a public client exchanges an authorization code without authenticating or supplying `client_id` (RFC 6749 §§4.1.3 and 5.2).
 - [#2050] Fix: add `code_verifier` and `client_assertion` to `filter_parameters`, and normalize `grant_flows` so `code` is filtered even when `authorization_code` is configured as a symbol or alias.
 
 ## 6.0.0
