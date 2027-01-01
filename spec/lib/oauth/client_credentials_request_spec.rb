@@ -120,4 +120,145 @@ RSpec.describe Doorkeeper::OAuth::ClientCredentialsRequest do
       expect(request.response.token.scopes_string).to eq("phone")
     end
   end
+
+  context "when the client is an application record rather than an OAuth::Client" do
+    let(:application) { FactoryBot.create(:application, scopes: "public phone") }
+    let(:server_scopes) { Doorkeeper::OAuth::Scopes.from_string("public email phone") }
+
+    before do
+      allow(server).to receive_messages(scopes: server_scopes, access_token_expires_in: 100)
+    end
+
+    it "issues an access token with the requested application scope" do
+      request = described_class.new(server, application, scope: "phone")
+
+      expect do
+        request.authorize
+      end.to change { application.reload.access_tokens.count }.by(1)
+
+      expect(request.response).to be_a(Doorkeeper::OAuth::TokenResponse)
+      expect(request.response.token.scopes_string).to eq("phone")
+    end
+
+    it "rejects scopes not permitted by the application" do
+      request = described_class.new(server, application, scope: "email")
+
+      expect do
+        request.authorize
+      end.not_to(change { Doorkeeper::AccessToken.count })
+
+      expect(request.response).to be_a(Doorkeeper::OAuth::ErrorResponse)
+      expect(request.error).to eq(Doorkeeper::Errors::InvalidScope)
+    end
+
+    it "passes the application to allow_grant_flow_for_client" do
+      received = nil
+      config_is_set(
+        :allow_grant_flow_for_client,
+        lambda { |_grant_flow, app|
+          received = app
+          false
+        },
+      )
+
+      request = described_class.new(server, application, scope: "phone")
+      request.authorize
+
+      expect(received).to eq(application)
+      expect(request.error).to eq(Doorkeeper::Errors::UnauthorizedClient)
+    end
+
+    it "passes an OAuth::Client wrapper to resource_indicator_validator" do
+      received_clients = []
+      config_is_set(
+        :resource_indicator_validator,
+        lambda { |_indicators, oauth_client|
+          received_clients << oauth_client
+          oauth_client.application.present?
+        },
+      )
+
+      request = described_class.new(
+        server,
+        application,
+        scope: "phone",
+        resource: ["https://api.example.com/"],
+      )
+      request.authorize
+
+      expect(request.response).to be_a(Doorkeeper::OAuth::TokenResponse)
+      expect(received_clients).to contain_exactly(an_instance_of(Doorkeeper::OAuth::Client))
+      expect(received_clients.first.application).to eq(application)
+    end
+
+    it "keeps the application as context.client and preserves TTL when the model responds to #client" do
+      application.define_singleton_method(:client) { Object.new }
+      contexts = []
+      allow(server).to receive_messages(
+        access_token_expires_in: 7200,
+        public_client_access_token_expires_in: 600,
+        custom_access_token_expires_in: lambda { |context|
+          contexts << context
+          nil
+        },
+      )
+
+      request = described_class.new(server, application, scope: "phone")
+      request.authorize
+
+      expect(request.response).to be_a(Doorkeeper::OAuth::TokenResponse)
+      expect(contexts.first.client).to eq(application)
+      expect(request.response.token.expires_in).to eq(7200)
+    end
+  end
+
+  context "when the client is an OAuth::Client wrapping nil" do
+    let(:nil_client) { Doorkeeper::OAuth::Client.new(nil) }
+    let(:server_scopes) { Doorkeeper::OAuth::Scopes.from_string("public") }
+
+    before do
+      config_is_set(:allow_client_credentials_grant_for_public_clients, true)
+      allow(server).to receive_messages(
+        default_scopes: server_scopes,
+        scopes: server_scopes,
+        access_token_expires_in: 100,
+      )
+    end
+
+    it "rejects with invalid_client instead of issuing an orphaned token" do
+      request = described_class.new(server, nil_client, scope: "public")
+
+      expect do
+        request.authorize
+      end.not_to(change { Doorkeeper::AccessToken.count })
+
+      expect(request.response).to be_a(Doorkeeper::OAuth::ErrorResponse)
+      expect(request.error).to eq(Doorkeeper::Errors::InvalidClient)
+    end
+
+    it "rejects with invalid_client without raising when scope is omitted" do
+      request = described_class.new(server, nil_client)
+
+      expect do
+        request.authorize
+      end.not_to(change { Doorkeeper::AccessToken.count })
+
+      expect(request.response).to be_a(Doorkeeper::OAuth::ErrorResponse)
+      expect(request.error).to eq(Doorkeeper::Errors::InvalidClient)
+    end
+
+    it "rejects with invalid_client without raising when reuse_access_token and allow_grant_flow_for_client are set" do
+      config_is_set(:reuse_access_token, true)
+      config_is_set(:allow_grant_flow_for_client, ->(_grant_flow, app) { app.uid.present? })
+
+      request = described_class.new(server, nil_client, scope: "public")
+
+      expect do
+        request.authorize
+      end.not_to(change { Doorkeeper::AccessToken.count })
+
+      expect(request.response).to be_a(Doorkeeper::OAuth::ErrorResponse)
+      expect(request.error).to eq(Doorkeeper::Errors::InvalidClient)
+    end
+  end
 end

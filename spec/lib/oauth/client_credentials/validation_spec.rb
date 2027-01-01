@@ -143,4 +143,69 @@ RSpec.describe Doorkeeper::OAuth::ClientCredentials::Validator do
       end
     end
   end
+
+  context "when the client is an application record rather than an OAuth::Client" do
+    let(:application) { FactoryBot.create(:application, scopes: "app") }
+    let(:client) { application }
+
+    it "is valid with a permitted scope" do
+      server_scopes = Doorkeeper::OAuth::Scopes.from_string("email app")
+      allow(server).to receive(:scopes).and_return(server_scopes)
+      allow(request).to receive(:scopes).and_return(Doorkeeper::OAuth::Scopes.from_string("app"))
+
+      expect(validator).to be_valid
+    end
+
+    it "is invalid when the requested scope is not included in the application scopes" do
+      server_scopes = Doorkeeper::OAuth::Scopes.from_string("email app")
+      allow(server).to receive(:scopes).and_return(server_scopes)
+      allow(request).to receive(:scopes).and_return(Doorkeeper::OAuth::Scopes.from_string("email"))
+
+      expect(validator).not_to be_valid
+      expect(validator.error).to eq(Doorkeeper::Errors::InvalidScope)
+    end
+
+    it "passes the application to allow_grant_flow_for_client" do
+      received = nil
+      config_is_set(
+        :allow_grant_flow_for_client,
+        lambda { |_grant_flow, app|
+          received = app
+          false
+        },
+      )
+
+      expect(validator).not_to be_valid
+      expect(received).to eq(application)
+      expect(validator.error).to eq(Doorkeeper::Errors::UnauthorizedClient)
+    end
+  end
+
+  context "when the client is an OAuth::Client wrapping nil" do
+    let(:client) { Doorkeeper::OAuth::Client.new(nil) }
+
+    before do
+      config_is_set(:allow_client_credentials_grant_for_public_clients, true)
+    end
+
+    it "is invalid with invalid_client" do
+      expect(validator).not_to be_valid
+      expect(validator.error).to eq(Doorkeeper::Errors::InvalidClient)
+    end
+
+    it "skips the grant flow check instead of asking about a nil application" do
+      expect(Doorkeeper.config).not_to receive(:allow_grant_flow_for_client?)
+
+      expect(validator.send(:validate_client_supports_grant_flow)).to be_nil
+    end
+  end
+
+  context "when the client is false" do
+    let(:client) { false }
+
+    it "is invalid with invalid_client" do
+      expect(validator).not_to be_valid
+      expect(validator.error).to eq(Doorkeeper::Errors::InvalidClient)
+    end
+  end
 end

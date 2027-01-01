@@ -35,6 +35,12 @@ module Doorkeeper
 
       private
 
+      def build_scopes
+        return default_scopes if client.is_a?(OAuth::Client) && client.application.nil?
+
+        super
+      end
+
       def valid?
         validate_resource_indicators && issuer.create(client, scopes, custom_token_attributes_with_data)
       end
@@ -42,12 +48,14 @@ module Doorkeeper
       def validate_resource_indicators
         validator = Doorkeeper.config.resource_indicator_validator
         return true unless validator
-        return true if client.blank?
+        return true if client.blank? || (client.is_a?(OAuth::Client) && client.application.blank?)
+
+        oauth_client = client.is_a?(Doorkeeper.config.application_model) ? OAuth::Client.new(client) : client
 
         @resolved_resource_indicators = ResourceIndicatorValidator.validate!(
           @raw_resource_indicators,
           config_validator: validator,
-          client: client,
+          client: oauth_client,
           required: Doorkeeper.config.require_resource_indicator,
         )
         true
