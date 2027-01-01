@@ -617,6 +617,79 @@ RSpec.describe Doorkeeper::OAuth::ClientAuthentication::PrivateKeyJwt do
       end
     end
 
+    context "when the host application globally changes other JWT decode defaults" do
+      around do |example|
+        decode = JWT.configuration.decode
+        original = {
+          verify_not_before: decode.verify_not_before,
+          leeway: decode.leeway,
+          verify_iat: decode.verify_iat,
+          verify_jti: decode.verify_jti,
+        }
+        example.run
+      ensure
+        original.each { |key, value| decode.public_send(:"#{key}=", value) }
+      end
+
+      it "still rejects an assertion whose nbf is in the future when verify_not_before is disabled" do
+        JWT.configuration.decode.verify_not_before = false
+
+        credentials = described_class.authenticate(
+          request_with(build_assertion(claims: { "nbf" => Time.now.to_i + 120 })),
+        )
+
+        expect(credentials).to be_nil
+      end
+
+      it "still rejects an expired assertion when leeway is configured globally" do
+        JWT.configuration.decode.leeway = 60
+
+        credentials = described_class.authenticate(
+          request_with(build_assertion(claims: { "exp" => Time.now.to_i - 10 })),
+        )
+
+        expect(credentials).to be_nil
+      end
+
+      it "still rejects a future nbf assertion when leeway is configured globally" do
+        JWT.configuration.decode.leeway = 60
+
+        credentials = described_class.authenticate(
+          request_with(build_assertion(claims: { "nbf" => Time.now.to_i + 10 })),
+        )
+
+        expect(credentials).to be_nil
+      end
+
+      it "ignores global verify_iat settings on client assertions" do
+        JWT.configuration.decode.verify_iat = true
+
+        credentials = described_class.authenticate(
+          request_with(build_assertion(claims: { "iat" => Time.now.to_i + 60 })),
+        )
+
+        expect(credentials).not_to be_nil
+      end
+
+      it "rejects an assertion with a non-numeric iat claim" do
+        expect(
+          described_class.authenticate(request_with(sign_raw_json(raw_claims("iat" => "not a date").to_json))),
+        ).to be_nil
+
+        expect(
+          described_class.authenticate(request_with(sign_raw_json(raw_claims("iat" => nil).to_json))),
+        ).to be_nil
+      end
+
+      it "ignores global verify_jti callbacks on client assertions" do
+        JWT.configuration.decode.verify_jti = ->(_jti) { false }
+
+        credentials = described_class.authenticate(request_with(build_assertion))
+
+        expect(credentials).not_to be_nil
+      end
+    end
+
     it "rejects an assertion without an audience" do
       credentials = described_class.authenticate(request_with(build_assertion(claims: { "aud" => nil })))
 
