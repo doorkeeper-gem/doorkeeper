@@ -8,6 +8,7 @@ module Doorkeeper
       validate :client, error: Errors::InvalidClient
       validate :client_supports_grant_flow, error: Errors::UnauthorizedClient
       validate :resource_owner, error: Errors::InvalidGrant
+      validate :resource_owner_authorized_for_client, error: Errors::InvalidGrant
       validate :scopes, error: Errors::InvalidScope
 
       attr_reader :client, :credentials, :resource_owner, :parameters, :access_token
@@ -42,6 +43,14 @@ module Doorkeeper
 
       def validate_resource_owner
         resource_owner.present?
+      end
+
+      # Apply the `authorize_resource_owner_for_client` hook, as the authorization endpoint does.
+      def validate_resource_owner_authorized_for_client
+        application = client&.application
+        return true if application.nil?
+
+        application.authorized_for_resource_owner?(resource_owner)
       end
 
       # Section 4.3.2. Access Token Request for Resource Owner Password Credentials Grant:
