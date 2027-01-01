@@ -171,13 +171,14 @@ module Doorkeeper
         # before anything is verified because the jwt gem asks none of it
         # while verifying.
         #
-        # RFC 7519 §4.1.4 and §4.1.5: exp and nbf are NumericDates. The gem
-        # casts both with to_i, which reads a numeric string as a number and
-        # raises for the rest — NoMethodError for an array, an object or a
+        # RFC 7519 §§4.1.4-4.1.6: exp, nbf, and iat are NumericDates. The gem
+        # casts exp and nbf with to_i, which reads a numeric string as a number
+        # and raises for the rest — NoMethodError for an array, an object or a
         # boolean, FloatDomainError for the Infinity an exponent too large for
-        # a Float (1e400) parses as — and neither is a JWT::DecodeError. nbf is
-        # optional, but a null is no way to leave it out: the key is asked
-        # for, since the cast would read that one as 0.
+        # a Float (1e400) parses as — and neither is a JWT::DecodeError, while
+        # verify_iat: false skips the gem's own iat check. nbf and iat are
+        # optional, but a null is no way to leave them out: the key is asked
+        # for, since a nil cast would read as 0.
         #
         # A string claim's bytes are tagged as UTF-8 without being checked,
         # and the first regex to touch invalid ones raises ArgumentError
@@ -186,6 +187,7 @@ module Doorkeeper
         def self.well_formed?(claims)
           numeric_date?(claims["exp"]) &&
             (!claims.key?("nbf") || numeric_date?(claims["nbf"])) &&
+            (!claims.key?("iat") || numeric_date?(claims["iat"])) &&
             claims.values_at("iss", "jti").none? { |value| value.is_a?(String) && !value.valid_encoding? }
         end
         private_class_method :well_formed?
@@ -209,10 +211,15 @@ module Doorkeeper
             verify_sub: true,
             aud: audiences,
             verify_aud: true,
-            # Passed explicitly so a host application that globally disabled
-            # expiration checking for its own tokens (JWT.configuration.decode)
-            # cannot silently turn off assertion expiry verification.
+            # Pin every decode option the jwt gem reads from
+            # JWT.configuration.decode so host-application defaults cannot
+            # weaken exp/nbf checks or impose unrelated iat/jti checks on
+            # client assertions.
             verify_expiration: true,
+            verify_not_before: true,
+            leeway: 0,
+            verify_iat: false,
+            verify_jti: false,
           )
 
           # A finite number by now: well_formed? pinned the type before this

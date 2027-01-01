@@ -16,6 +16,7 @@ User-visible changes worth mentioning.
 - [#2047] With the `none` client authentication method enabled, `/oauth/token` now returns `400 invalid_request` instead of `401 invalid_client` when a public client exchanges an authorization code without authenticating or supplying `client_id` (RFC 6749 §§4.1.3 and 5.2).
 - [#2050] Fix: add `code_verifier` and `client_assertion` to `filter_parameters`, and normalize `grant_flows` so `code` is filtered even when `authorization_code` is configured as a symbol or alias.
 - [#2049] Fix `NoMethodError` and token issuance handling in the client credentials grant when the request is built with an application record instead of a `Doorkeeper::OAuth::Client`.
+- [#2048] Fix: pin `verify_not_before`, `leeway`, `verify_iat`, and `verify_jti` when decoding `private_key_jwt` client assertions so global `JWT.configuration.decode` settings in a host application cannot weaken expiry or not-before checks or interfere with client authentication.
 
 ## 6.0.0
 
