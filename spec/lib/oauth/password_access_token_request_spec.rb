@@ -36,6 +36,20 @@ RSpec.describe Doorkeeper::OAuth::PasswordAccessTokenRequest do
     expect(application.reload.access_tokens.max_by(&:created_at).expires_in).to eq(1234)
   end
 
+  context "when authorize_resource_owner_for_client denies the resource owner" do
+    before do
+      Doorkeeper.configure do
+        orm DOORKEEPER_ORM
+        authorize_resource_owner_for_client { |_client, _owner| false }
+      end
+    end
+
+    it "refuses with invalid_grant and issues no token" do
+      expect { request.authorize }.not_to(change { Doorkeeper::AccessToken.count })
+      expect(request.error).to eq(Doorkeeper::Errors::InvalidGrant)
+    end
+  end
+
   context "when the client is an application record rather than an OAuth::Client" do
     let(:application) { FactoryBot.create(:application) }
     let(:client) { application }
