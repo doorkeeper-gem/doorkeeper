@@ -29,7 +29,7 @@ Tokens and secrets must never appear in:
 - URL query parameters for sensitive values (except where RFC requires, e.g., authorization codes)
 - Exception messages that might be captured by error reporters
 
-**Check:** Doorkeeper registers `Doorkeeper.setup_filter_parameters` (in `lib/doorkeeper.rb`) which adds `client_secret`, `authentication_token`, `access_token`, and `refresh_token` to `Rails.application.config.filter_parameters`, plus `code` when the `authorization_code` grant flow is enabled. Verify any newly-introduced sensitive parameter is covered by that list.
+**Check:** Doorkeeper registers `Doorkeeper.setup_filter_parameters` (in `lib/doorkeeper.rb`) which adds `client_secret`, `authentication_token`, `access_token`, `refresh_token`, `previous_refresh_token`, `code_verifier`, and `client_assertion` to `Rails.application.config.filter_parameters`, plus `code` when the `authorization_code` grant flow is enabled. Verify any newly-introduced sensitive parameter is covered by that list.
 
 ## Redirect URI Validation (RFC 6749 §3.1.2, RFC 8252 §7)
 

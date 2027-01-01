@@ -166,9 +166,12 @@ module Doorkeeper
     def setup_filter_parameters
       return unless defined?(::Rails) && ::Rails.application && configured?
 
-      parameters = %w[client_secret authentication_token access_token refresh_token previous_refresh_token]
-      parameters << "code" if configuration.grant_flows.include?("authorization_code")
-      filter = /^(#{Regexp.union(parameters)})$/
+      parameters = %w[
+        client_secret authentication_token access_token refresh_token
+        previous_refresh_token code_verifier client_assertion
+      ]
+      parameters << "code" if configuration.calculate_grant_flows.map(&:to_s).include?("authorization_code")
+      filter = /\A(#{Regexp.union(parameters)})\z/
       filter_params = ::Rails.application.config.filter_parameters
       filter_params << filter unless filter_params.include?(filter)
     end
