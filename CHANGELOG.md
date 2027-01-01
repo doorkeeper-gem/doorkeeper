@@ -7,6 +7,8 @@ User-visible changes worth mentioning.
 
 ## main
 
+- [#1966] Fix: a refresh token stays bound to every resource of the original grant when a token request restricts the access token to a subset (RFC 8707 §2.2). Tracked in a new `refresh_token_resource` column that `rails generate doorkeeper:resource_indicators` now creates; installations that ran the generator on a 6.0 prerelease add it by hand (see the README). `reuse_access_token` only reuses a token whose refresh token is bound to the same resources.
+- [#1967] Fix: introspecting a refresh token reports every resource it is bound to as `aud` (RFC 8707 §2.2), rather than the audience of the access token issued with it.
 - [#PR ID] Description of the change.
 - Fix: the password grant now applies `authorize_resource_owner_for_client` and returns `invalid_grant` when the resource owner is not authorized for the client.
 - [#2045](https://github.com/doorkeeper-gem/doorkeeper/pull/2045) Fix: a loopback redirect URI whose host is not lowercase (`http://LOCALHOST:8080/callback`) is now recognized as loopback, so its port may vary at authorization time (the host must still match the registered URI exactly) and `allow_http_loopback_redirect_uris` accepts it. Host names are case-insensitive, but `URI.parse` does not normalize the host's case.
