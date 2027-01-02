@@ -152,7 +152,7 @@ module Doorkeeper
         @config.instance_variable_set(:@enable_multiple_database_roles, true)
       end
 
-      # Choose to use the url path for native autorization codes
+      # Choose to use the url path for native authorization codes
       # Enabling this flag sets the authorization code response route for
       # native redirect uris to oauth/authorize/<code>. The default is
       # oauth/authorize/native?code=<code>. Needs allow_oob_redirect_uris.
